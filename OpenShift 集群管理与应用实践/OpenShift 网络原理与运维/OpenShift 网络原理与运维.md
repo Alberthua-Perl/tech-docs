@@ -45,7 +45,6 @@
     - [⚗️ 7.8 KubeVirt 虚拟机组网方式分析](#️-78-kubevirt-虚拟机组网方式分析)
   - [🔥 8. OpenShift 集群网络类型](#-8-openshift-集群网络类型)
   - [参考链接](#参考链接)
-  - [待完善问题](#待完善问题)
 
 ## 1. 文档说明
 
@@ -907,15 +906,3 @@ virt-launcher pod 的网络命名空间中通过 nftable 的 masquerade 完成�
 - [Networking overview | Red Hat Docs](https://docs.redhat.com/en/documentation/openshift_container_platform/4.20/html-single/networking_overview/index)
 - [Multiple networks | Red Hat Docs](https://docs.redhat.com/en/documentation/openshift_container_platform/4.18/html-single/multiple_networks/index)
 - [Network Policies | Kubernetes Docs](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
-
-## 待完善问题
-
-- 默认 Pod 网络中（OVN-Kubernetes CNI 插件实现）：
-  - 跨节点间 Pod 与 Pod 通信流量路径分析？
-  - 如何确认 Pod 上的网口与 br-int 集成网桥的对应关系？
-  - OpenFlow 流表中 Service 如何实现 Endpoint 的负载均衡？
-  - internal 类型的 ovn-k8s-mp0 接口如何跨内核空间与用户空间的 OVS br-int 网桥？OVS 中的代码如何实现？
-- UDN 网络：
-  - **UDN 作为 Primary 网络 + 独立 Pod 管理网络** 的双路径配置模式图？
-- ovn-k8s-mpX 网口的功能？
-- OVS 中的 system/internal/patch 类型功能与内核的关系？

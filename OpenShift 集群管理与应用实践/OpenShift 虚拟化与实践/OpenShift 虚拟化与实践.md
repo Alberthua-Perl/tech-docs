@@ -20,16 +20,24 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
     - [4.2 Web 控制台：热插拔的 CPU 与内存](#42-web-控制台热插拔的-cpu-与内存)
     - [4.3 Web 控制台：更改虚拟机实例类型](#43-web-控制台更改虚拟机实例类型)
   - [5. virtctl 命令行使用](#5-virtctl-命令行使用)
+    - [5.1 虚拟机信息查询](#51-虚拟机信息查询)
+    - [5.2 暴露虚拟机被外部访问](#52-暴露虚拟机被外部访问)
+    - [5.3 导出虚拟机磁盘镜像](#53-导出虚拟机磁盘镜像)
+    - [5.4 导入虚拟机](#54-导入虚拟机)
+    - [运行临时测试 Pod](#运行临时测试-pod)
   - [6. OpenShift 虚拟化的存储](#6-openshift-虚拟化的存储)
-    - [6.1 ODF 中默认的 StorageClass 与 BucketClass](#61-odf-中默认的-storageclass-与-bucketclass)
-    - [6.2 ODF 中存在的多种 provisioner](#62-odf-中存在的多种-provisioner)
-    - [6.3 各类 provisioner 如何识别 openshift-storage 开头的标识符？](#63-各类-provisioner-如何识别-openshift-storage-开头的标识符)
+    - [6.1 虚拟机磁盘的存在方式](#61-虚拟机磁盘的存在方式)
+    - [6.2 OpenShift 集群中默认的 StorageClass 与 BucketClass](#62-openshift-集群中默认的-storageclass-与-bucketclass)
+    - [6.3 OpenShift 集群中存在的多种 provisioner](#63-openshift-集群中存在的多种-provisioner)
+    - [6.4 各类 provisioner 如何识别 openshift-storage 开头的标识符？](#64-各类-provisioner-如何识别-openshift-storage-开头的标识符)
+    - [6.5 更改虚拟机磁盘的存储类（StorageClass）](#65-更改虚拟机磁盘的存储类storageclass)
   - [7. OADP 备份 KubeVirt 虚拟机](#7-oadp-备份-kubevirt-虚拟机)
-    - [7.1 OADP 备份机制选型决策](#71-oadp-备份机制选型决策)
+    - [7.1 OADP 备份机制矩阵](#71-oadp-备份机制矩阵)
     - [7.2 OADP 备份核心概念解析](#72-oadp-备份核心概念解析)
     - [7.3 OADP 实现虚拟机备份的主要流程](#73-oadp-实现虚拟机备份的主要流程)
-    - [7.4 OADP 虚拟机备份要点](#74-oadp-虚拟机备份要点)
+    - [7.4 velero 命令使用示例](#74-velero-命令使用示例)
   - [参考文档](#参考文档)
+  - [待解决问题](#待解决问题)
 
 ## 1. OpenShift 虚拟化相关的 Operator
 
@@ -205,13 +213,19 @@ KubeVirt 把 VM 规格拆成了 "一硬一软" 两个对象：
 
 ## 5. virtctl 命令行使用
 
+### 5.1 虚拟机信息查询
+
 ```bash
 $ virtctl fslist <vm-name> -n <namespace>
 #查看可供 VMI 使⽤的⽂件系统列表
 
 $ virtctl guestosinfo <vm-name> -n <namespace>
 #查看有关 VMI 操作系统的客⼾机代理信息
+```
 
+### 5.2 暴露虚拟机被外部访问
+
+```bash
 $ virtctl expose vmi rhel9-mariadb --name backend --type ClusterIP --port 80 --target-port 8080
 #创建名为 rhel9-mariadb 虚拟机的 service 资源
 
@@ -219,7 +233,112 @@ $ virtctl expose vm hello-web --name=hello-web --type=ClusterIP --port=80 --targ
 #创建名为 hello-web 虚拟机的 service 资源
 ```
 
-运行临时测试 Pod：
+### 5.3 导出虚拟机磁盘镜像
+
+```bash
+$ oc get vmexport    #查看 VirtualMachineExport 资源
+NAME            SOURCEKIND       SOURCENAME   PHASE
+fedora-export   VirtualMachine   fedora-vm    Ready
+$ oc describe vmexport/fedora-export
+
+$ virtctl vmexport create \
+  --vm=fedora-vm \
+  fedora-export
+VirtualMachineExport 'vms/fedora-export' created successfully
+#指定虚拟机名称导出虚拟机
+
+$ virtctl vmexport download \
+  fedora-export \
+  --keep-vme \
+  --manifest \
+  --include-secret \
+  --output fedora-vm.yml
+VirtualMachineExport 'vms/fedora-export' created successfully
+#--keep-vme 选项：下载完毕后，virtctl 命令会⾃动删除 VirtualMachineExport 资源。此选项可以保留 VirtualMachineExport 资源。
+#--manifest 选项：可以下载清单捆绑包，⽽使⽤ --volume 选项则可下载虚拟机磁盘。
+#--include-secret 选项：在清单捆绑包中包含导出令牌机密。
+#--output 选项：导出虚拟机的清单⽂件名。
+
+$ virtctl vmexport download \
+  fedora-export \
+  --keep-vme \
+  --volume fedora-vm \
+  --output fedora-vm-disk.img.gz
+Downloading file: 1.02 MiB [===========>] 235.20 KiB p/s
+Download finished successfully
+#--volume 选项：要导出的卷的名称。
+#--output 选项：导出虚拟机的卷镜像的⽂件名。可以将 .img 扩展⽤于原始卷镜像，⽽将 .img.gz 扩展⽤于压缩镜像。
+#
+# 注意：
+#   1. 为了确保数据⼀致性，必须先停⽌虚拟机，然后再导出。
+#   2. 如果虚拟机正在运⾏，VirtualMachineExport 资源将保持 Pending 状态，直到虚拟机关闭为⽌。
+```
+
+若要从正在运⾏的虚拟机导出数据，必须先创建虚拟机快照（snapshot），然后使⽤ virtctl vmexport 命令从这个快照导出虚拟机。
+
+```bash
+$ virtctl vmexport create \
+  --snapshot=fedora-snapshot \
+  fedora-export-snapshot
+VirtualMachineExport 'vms/fedora-export-snapshot' created successfully
+$ oc get vmexport
+NAME                     SOURCEKIND               SOURCENAME        PHASE
+fedora-export-snapshot   VirtualMachineSnapshot   fedora-snapshot   Ready
+```
+
+导出完毕后，删除虚拟机导出：
+
+```bash
+$ virtctl vmexport delete fedora-export-snapshot
+VirtualMachineExport 'vms/fedora-export-snapshot' deleted successfully
+```
+
+### 5.4 导入虚拟机
+
+1️⃣ 从清单捆绑包导入虚拟机：
+
+可以使⽤通过 virtctl vmexport 命令导出的清单捆绑包，从另⼀个 OpenShift 虚拟化集群导⼊虚拟机。目标集群会使⽤清单中的证书和导出令牌，从源集群下载虚拟机磁盘镜像。使⽤ oc apply 命令来导⼊通过 virtctl vmexport 命令创建的清单捆绑包：
+
+```bash
+$ oc apply -f fedora-vm.yml
+configmap/export-ca-cm-fedora-export created
+virtualmachine.kubevirt.io/fedora-vm created
+secret/header-secret-fedora-export created
+#注意：OpenShift 虚拟化会将虚拟机导⼊到与源集群相同的命名空间。必须先在⽬标集群上创建该命名空间，然后才能导⼊虚拟机。 
+```
+
+2️⃣ 导入磁盘镜像：
+
+OpenShift 虚拟化可以导⼊使⽤ ISO、raw 或 qcow2 格式的磁盘镜像。
+
+```bash
+$ virtctl image-upload dv \
+  fedora-rootdisk \  #1
+  --size 30Gi \  #2
+  --image-path fedora-vm-disk.img.gz \  #3
+  --storage-class ocs-external-storagecluster-ceph-rbd-virtualization  #4
+PVC vms/fedora-rootdisk not found
+DataVolume vms/fedora-rootdisk created
+Waiting for PVC fedora-rootdisk upload pod to be ready...
+Pod now ready
+Uploading data to https://cdi-uploadproxy-openshift-cnv.apps.ocp4.example.com
+776.56 MiB / 776.56 MiB [=======================================] 100.00% 6s
+Uploading data completed successfully, waiting for processing to complete, you can hit ctrl-c without 
+interrupting the progress
+Processing completed successfully
+Uploading fedora-vm-disk.img.gz completed successfully
+#1. 要创建的数据卷的名称
+#2. 数据卷的⼤⼩，必须⾜够⼤以便能够导⼊镜像
+#3. 本地计算机上要导⼊的磁盘镜像的路径
+#4. 数据卷的存储类
+
+$ virtctl create vm --name fedora-import \
+  --volume-pvc src:fedora-rootdisk | oc apply -f -
+virtualmachine.kubevirt.io/fedora-import created
+#从导入的虚拟机磁盘，创建虚拟机。
+```
+
+### 运行临时测试 Pod
 
 ```bash
 $ oc run testdb -it --rm \
@@ -233,29 +352,71 @@ $ oc run udn-test -it --rm \
 
 ## 6. OpenShift 虚拟化的存储
 
-### 6.1 ODF 中默认的 StorageClass 与 BucketClass
+### 6.1 虚拟机磁盘的存在方式
 
-- 部署 ODF 时，Operator 会自动创建供对象存储使用的 openshift-storage.noobaa.io StorageClass。同时，一个默认的 BucketClass 也会被自动创建，它包含了指向默认 BackingStore 的数据放置策略。集群管理员后续创建 OBC 时，直接指定这个 StorageClass 即可。
+- OpenShift 虚拟化中的虚拟机根磁盘与附加磁盘均通过数据卷（DataVolume）资源进行定义，数据卷资源引用持久卷声明（PersistentVolumeClaim，PVC）。
+- 根磁盘对应的 PVC 采用 `volumeMode: Block`（块模式）。在向置备器（Provisioner）申请时，会请求后端存储提供块设备。该块设备可由 OpenShift 集群外部的 Ceph 存储集群或集群内部的 ODF 存储提供。若使用外部 Ceph 集群，申请的块设备位于 ceph-rbd 存储池中。
+- 虚拟机附加磁盘既可采用块模式（Block），也可采用文件系统模式（Filesystem）。以文件系统模式的定义可参考如下：
+
+  ```yaml
+  apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: dbdata
+  spec:
+    storageClassName: ocs-external-storagecluster-ceph-rbd-virtualization
+    accessModes:
+      - ReadWriteOnce
+    resources:
+      requests:
+        storage: 10Gi
+    volumeMode: Filesystem
+    # Filesystem 模式的具体过程：
+    # 1. 创建 RBD 映像（Image）：StorageClass 指定了 RBD 驱动，CSI 会在后端 Ceph 集群创建一个块设备映像。
+    # 2. 格式化文件系统：在 Filesystem 模式下，CSI 驱动会在该块设备上创建文件系统。根据 Red Hat 文档，RBD 的 Filesystem 模式默认且支持的文件系统类型为 ext4。
+    # 3. 挂载到节点：创建好文件系统后，该卷会以目录形式挂载到节点上，供 Pod 通过 volumeMounts 使用。
+    #    若指定 volumeMode: Block，则会跳过格式化步骤，直接将裸块设备映射给容器（需使用 volumeDevices）。
+  ```
+
+- 🔥 虚拟机根磁盘和附加磁盘（卷模式提供）与后端存储的对应关系：
+
+  ![datavolume-block-rbd-image](images/datavolume-block-rbd-image.png)
+
+- 🔥 虚拟机附加磁盘（文件系统模式提供）与后端存储的对应关系：
+
+  ![datavolume-filesystem-nfs-storage](images/datavolume-filesystem-nfs-storage.png)
+
+### 6.2 OpenShift 集群中默认的 StorageClass 与 BucketClass
+
+- 部署 OpenShift 集群时，Operator 会自动创建供对象存储使用的 openshift-storage.noobaa.io StorageClass。同时，一个默认的 BucketClass 也会被自动创建，它包含了指向默认 BackingStore 的数据放置策略。集群管理员后续创建 OBC 时，直接指定这个 StorageClass 即可。
 - 在 NooBaa 相关的 StorageClass 定义中，provisioner 字段的值通常是 openshift-storage.noobaa.io/obc。这个值的作用是告诉 Kubernetes 的 OBC 控制器：“这个存储类申请的对象桶，应该由 NooBaa 的 OBC provisioner 来处理”。它是 NooBaa Operator 内置能力的一部分，随 NooBaa 核心组件一同就绪，并非一个需要额外单独部署的独立进程。
 
   ![noobaa-object-storage-claim-default](images/noobaa-object-storage-claim-default.png)
 
-### 6.2 ODF 中存在的多种 provisioner
+### 6.3 OpenShift 集群中存在的多种 provisioner
 
 它们服务于以下不同类型的存储：
 
 - **CSI 驱动**（用于块和文件存储）：
-  - ODF 中真正对应 CSI 驱动的是 Ceph 的 RBD（块）和 CephFS（文件系统）置备器。它们的名称中会明确包含 csi 标识，如 `openshift-storage.rbd.csi.ceph.com` 和 `openshift-storage.cephfs.csi.ceph.com`，它们都作为 StorageClass 识别的 CSI 驱动标识符。Red Hat 文档也明确指出，RBD 和 CephFS 的动态置备请求是由 Red Hat Ceph Storage 的 CSI 驱动来处理的。
+  - OpenShift 集群中真正对应 CSI 驱动的是 Ceph 的 RBD（块）和 CephFS（文件系统）置备器。它们的名称中会明确包含 csi 标识，如 `openshift-storage.rbd.csi.ceph.com` 和 `openshift-storage.cephfs.csi.ceph.com`，它们都作为 StorageClass 识别的 CSI 驱动标识符。Red Hat 文档也明确指出，RBD 和 CephFS 的动态置备请求是由 Red Hat Ceph Storage 的 CSI 驱动来处理的。
+
+    > 说明：CSI 驱动本身就是那个实现了标准接口、并去调用底层存储功能的插件实体
+
   - openshift-storage.rbd.csi.ceph.com 标识符：实际处理置备请求的是 `csi-rbdplugin-provisioner-* pod`，而 `csi-rbdplugin-* pod`（每个节点一个）主要负责在节点上挂载卷。
+
+    > 此类 Pod 中包含的两类容器：<br>
+    > 1️⃣ CSI 驱动容器：这是真正干活的 “插件”，包含了与 Ceph 集群通信、操作 RBD/CephFS 的全部逻辑。<br>
+    > 2️⃣ Sidecar 容器（如 external-provisioner）：这是辅助工具，负责监听 Kubernetes 的 PVC 变化，然后调用同 Pod 内的驱动容器。
+
   - openshift-storage.cephfs.csi.ceph.com 标识符：与 RBD 类似，置备逻辑主要在 `csi-cephfsplugin-provisioner-* pod` 中，而 `csi-cephfsplugin-* pod`（每个节点一个）负责节点上文件系统的挂载。
 
-  ![odf-provisioner-rbd-cephfs](images/odf-provisioner-rbd-cephfs.png)
+    ![odf-provisioner-rbd-cephfs](images/odf-provisioner-rbd-cephfs.png)
 
 - **NooBaa Provisioner**（用于对象存储）：
   - `openshift-storage.noobaa.io/obc` 是专门处理 **ObjectBucketClaim (OBC)** 的置备者。它的作用是调用 NooBaa 的多云网关能力来创建 S3 桶，而不是通过 CSI 接口来挂载卷。虽然同属 ODF 提供的存储能力，但它实现对象存储置备的方式与 CSI 驱动是两条不同的技术路径。
   - openshift-storage.noobaa.io/obc 标识符：这个 provisioner 标识符对应的处理机制不是一个独立的 "驱动进程" 运行在某个 noobaa pod 里。它是 NooBaa Operator 所管理的能力的一部分。当集群管理员创建 OBC 时，是 NooBaa 的 Operator/控制器逻辑感知到这个请求，然后调用 NooBaa 核心服务（noobaa-core-* pod）来创建实际的 S3 桶和账户。它不遵循 CSI 的插件模型。
 
-  ![odf-provisioner-noobaa](images/odf-provisioner-noobaa.png)
+    ![odf-provisioner-noobaa](images/odf-provisioner-noobaa.png)
 
 总结比较：
 
@@ -264,7 +425,7 @@ $ oc run udn-test -it --rm \
 | CSI provisioner（RBD/CephFS） | 遵循标准的 CSI 规范，有独立的 provisioner pod 和 node pod 分工，通过 Unix domain socket 与 kubelet 通信。 |
 | NooBaa provisioner（OBC） | 是 OpenShift 对象存储接口（OBC API）的一个实现。它不挂载卷，而是与 NooBaa 的 S3 服务交互来创建桶。其"识别"发生在 Kubernetes 的 OBC 控制器层面，并由 NooBaa Operator 协调完成，而非由某个特定 pod 内的"驱动"识别。 |
 
-### 6.3 各类 provisioner 如何识别 openshift-storage 开头的标识符？
+### 6.4 各类 provisioner 如何识别 openshift-storage 开头的标识符？
 
 这些 openshift-storage 开头的标识符，并非由某个程序去 “解析” 字符串前缀来识别。它的识别机制是：Kubernetes 的控制器会将 StorageClass 中声明的 provisioner 字段值，与外部 Provisioner 进程启动时注册的名称进行精确匹配。
 
@@ -278,7 +439,7 @@ $ oc run udn-test -it --rm \
 
 2️⃣ **NooBaa Provisioner 的识别机制**：
 
-ODF 提供两种对象存储服务：多云对象⽹关（**NooBaa MCG**）和 Ceph RADOS 对象⽹关（**Ceph RGW**）。这两种服务均通过 aws 提供程序插件与 OADP 完全兼容。
+OpenShift 集群提供两种对象存储服务：多云对象⽹关（**NooBaa MCG**）和 Ceph RADOS 对象⽹关（**Ceph RGW**）。这两种服务均通过 aws 提供程序插件与 OADP 完全兼容。
 
 对于 openshift-storage.noobaa.io/obc 处理方式如下：
 
@@ -287,7 +448,7 @@ ODF 提供两种对象存储服务：多云对象⽹关（**NooBaa MCG**）和 C
 
   > noobaa-operator 这个 Deployment 部署的 noobaa-operator Pod 里跑着一个进程，它同时承担两个角色：<br>
   > 1️⃣ Operator 角色：管理 MCG 核心组件（noobaa-core、endpoint、DB 等）的部署与调和<br>
-  > 2️⃣ OBC 控制器角色：通过内置的 objectbucket.io provisioner 库，watch 所有 OBC CR，执行 Provision/Delete 逻辑。
+  > 2️⃣ OBC 控制器角色：通过内置的 objectbucket.io provisioner 库，watch 所有 OBC 实例，执行 Provision/Delete 逻辑。
 
 🧬 图示：集群管理员创建 OBC 时各组件的调用时序关系
 
@@ -348,6 +509,18 @@ sequenceDiagram
 
 在底层实际上是 Kubernetes 基于 **annotation 的过滤机制** 与 **Provisioner 进程基于自身注册名称的精确匹配** 相结合的结果。openshift-storage 只是 ODF 默认采用的一个命名前缀，用于避免与其他集群或组件的 provisioner 名称冲突。
 
+### 6.5 更改虚拟机磁盘的存储类（StorageClass）
+
+借助存储类迁移，可以将正在运⾏的虚拟机上的⼀个或多个磁盘实时迁移到其他存储类。存储类迁移⼀次只能迁移⼀个虚拟机，并且该虚拟机必须处于 **运⾏状态**。在存储类迁移期间，虚拟机上正在运⾏的进程不会中断，迁移磁盘上的数据仍然可⽤。
+
+**迁移的本质：数据复制到新后端**。当为虚拟机磁盘更改存储类时，系统会基于目标存储类创建一个新的 PVC/DataVolume，然后将原磁盘的数据复制过去。数据复制完成后，虚拟机的磁盘引用会指向新的卷，原卷随后可被清理。总之，在 OpenShift Virtualization 里，它通过 “新建目标卷 + 复制数据 + 切换引用” 来实现。
+
+**在线迁移（虚拟机运行中）**：如果虚拟机正在运行且满足实时迁移条件，OpenShift Virtualization 会利用 KubeVirt 的卷迁移机制。它会在后台将数据复制到新存储类对应的卷，同时虚拟机保持运行，最终通过一次实时迁移完成切换。这个过程对业务影响很小。
+
+需要注意的点：并非所有存储类组合都支持：迁移能否成功取决于源和目标 CSI 驱动的能力。
+
+💥 功能状态：在部分 OpenShift 版本中，原生存储类迁移可能仍标记为技术预览（Technology Preview），生产环境使用前需确认版本支持情况。
+
 ## 7. OADP 备份 KubeVirt 虚拟机
 
 <center><img src="images/OADP-arch.png" style="width:80%"></center>
@@ -358,19 +531,39 @@ sequenceDiagram
 
 <center>图示：OADP 备份 OpenShift 应⽤的流程</center>
 
-### 7.1 OADP 备份机制选型决策
+### 7.1 OADP 备份机制矩阵
 
-| 场景 / 存储类型 | CSI 快照 | Kopia FSB | 说明 |
+针对虚拟机中备份不同类型卷的方式：
+
+| 备份方式 | Block 卷（块设备） | Filesystem 卷（文件系统） | 核心功能与机制说明 |
 | ----- | ----- | ----- | ----- |
-| 云厂商块存储（EBS / Azure Disk / GCE PD） | ✅ 首选 | ✅ 可用 | CSI 驱动原生支持快照 |
-| ODF / Ceph RBD（VM 根盘典型场景） | ✅ 首选 | ✅ 可用 | VolumeSnapshotClass 打 `velero.io/csi-volumesnapshot-class: "true"` 标签即可 |
-| ODF / CephFS | ✅ 可用 | ✅ 可用 | 支持快照，RWX 共享时按需求选 |
-| vSphere CSI | ✅ 首选 | ✅ 可用 | 注意快照保留在 datastore 内 |
-| **NFS（外部挂载）** | ❌ 不支持 | ✅ **唯一选项** | NFS CSI 驱动普遍不支持快照，只能走文件级备份 |
-| hostPath / Local Storage | ❌ 不支持 | ✅ **唯一选项** | hostPath 备份有限制，官方建议优先迁移到 PVC |
-| emptyDir | ❌ 不支持 | ✅ 可用（需 opt-in） | 需确认数据有备份价值 |
-| OpenShift Virtualization VM 根盘 | ✅ 首选 | ✅ 可用 | kubevirt 插件 + CSI；需 guest agent / fsfreeze 保证应用一致性 |
-| VM 内的 NFS 数据卷 | ❌ 不支持 | ✅ **唯一选项** | 上一轮讨论的场景，opt-in 注解指定卷 |
+| FSB - Restic | ❌ 不支持 | ✅ 支持 | 传统文件级备份。依赖节点代理（Node Agent）挂载卷后读取文件，不支持 Block 模式。 |
+| FSB - Kopia | ❌ 不支持 | ✅ 支持 | 新一代文件级备份（FSB）。直接读取挂载后的文件系统，支持去重和加密。不支持未格式化的 Block 卷。 |
+| CSI（仅快照） | ✅ 支持 | ✅ 支持 | 仅调用 CSI 接口创建底层存储快照。快照数据保留在存储后端，不搬运到对象存储。 |
+| CSI Data Mover | ✅ 支持 | ✅ 支持 | 创建 CSI 快照后，将快照数据搬运到对象存储（S3）。其底层强制调用 Kopia 作为数据搬运/上传引擎，无论 DPA 配置如何。 |
+| CSI Data Mover（内置 Kopia） | ✅ 支持 | ✅ 支持 | 这是 Data Mover 的内部实现逻辑。Kopia 在这里的作用是处理块数据流并进行加密、去重，最终写入 S3 桶的 kopia 目录。它在这里不是 FSB。 |
+
+**FSB 是一种备份 “方式”，而 Kopia 和 Restic 是执行这种备份的 “工具”。** 在 OADP 中，FSB 是目标，Kopia/Restic 是实现该目标的具体引擎。
+
+- FSB（文件系统备份）：这是一个流程/功能概念。它指 OADP 通过读取已挂载的卷文件系统，将文件备份到对象存储的过程，也称为 Pod 卷备份 (PVB)。它通常用于云厂商不支持快照或使用 NFS 的场景。
+- Restic：一个开源备份工具。它是 OADP 早期版本实现 FSB 的唯一选择（1.2 及更早版本），在 1.3 版本之前是默认安装的引擎。
+- Kopia：另一个更新、更快的开源备份工具。从 OADP 1.3 开始，它被引入作为 FSB 的可选上传器（Uploader），并且在 Data Mover 场景下是强制使用的引擎。
+
+**CSI Data Mover 中 Kopia 的角色是什么？**
+
+当虚拟机根磁盘（Block 卷）需要备份到 S3 时，OADP 走的是 CSI Data Mover 路径：
+
+- 调用 CSI 创建卷快照（Snapshot）。
+- 启动一个临时的 Data Mover Pod，将这个快照作为块设备挂载。
+- Kopia 引擎介入：此时 Kopia 并不是在 “读取文件”，而是将整个块设备的数据流作为输入，进行分块（Chunking）、去重和加密，然后上传到 backupLocations 指定的 S3 桶中。
+- 这就是为什么在桶里看到了 kopia 目录 —— 这是 Data Mover 的搬运结果。它使用了 Kopia 的底层引擎，但它执行的是块级别的数据搬运，而不是文件系统级别的 FSB。
+
+**Filesystem 卷会怎么走？**
+
+对于 Filesystem 模式的卷：
+
+- 如果没有配置 Data Mover，或者 Backup 资源中没有要求搬运数据，它会走 FSB (Kopia)，直接备份目录里的文件。
+- 如果配置了 Data Mover（且环境支持），它也可以走 CSI 快照，然后由 Kopia 引擎搬运。此时两种方式（直接读文件 vs 搬运快照数据）都有可能，取决于具体的 Backup CR 参数（如 snapshotMoveData: true）。
 
 ### 7.2 OADP 备份核心概念解析
 
@@ -404,9 +597,11 @@ sequenceDiagram
 - 为需要备份的虚拟机与其他资源添加标签（Label）。
 - openshift-adp 项目中定义 Backup 资源，利用标签完成资源备份。
 
-### 7.4 OADP 虚拟机备份要点
+### 7.4 velero 命令使用示例
 
-如果虚拟机在备份创建前处于运⾏状态，Backup 资源会⾃动创建 pre 备份 hook，以在备份创建前冻结虚拟机；并创建 post 备份 hook，以在备份完成后解冻虚拟机。
+```bash
+
+```
 
 ## 参考文档
 
@@ -426,3 +621,16 @@ sequenceDiagram
   - [KOPIA](https://kopia.io/)
   - [velero | GitHub](https://github.com/velero-io/velero)
   - [VELERO](https://velero.io/)
+  - 🧪 [Red Hat OpenShift Virtualization: Migrate VMs from VMware vSphere to Red Hat OpenShift Virtualization | GitHub](https://github.com/RedHatQuickCourses/ocpvirt-migration)
+
+## 待解决问题
+
+- 默认 Pod 网络中（OVN-Kubernetes CNI 插件实现）：
+  - 跨节点间 Pod 与 Pod 通信流量路径分析？
+  - 如何确认 Pod 上的网口与 br-int 集成网桥的对应关系？
+  - OpenFlow 流表中 Service 如何实现 Endpoint 的负载均衡？
+  - internal 类型的 ovn-k8s-mp0 接口如何跨内核空间与用户空间的 OVS br-int 网桥？OVS 中的代码如何实现？
+- UDN 网络：
+  - **UDN 作为 Primary 网络 + 独立 Pod 管理网络** 的双路径配置模式图？
+- ovn-k8s-mpX 网口的功能？
+- OVS 中的 system/internal/patch 类型功能与内核的关系？
