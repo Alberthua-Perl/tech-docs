@@ -1,8 +1,8 @@
-# <img src="images/emoji/openshift.png" style="width:2%"> OpenShift 网络原理与运维
+# <img src="images/emoji/openshift.png" style="width:2%"> OpenShift 网络原理与实践
 
 ## 文档目录
 
-- [ OpenShift 网络原理与运维](#-openshift-网络原理与运维)
+- [ OpenShift 网络原理与实践](#-openshift-网络原理与实践)
   - [文档目录](#文档目录)
   - [1. 文档说明](#1-文档说明)
   - [2. Service (svc) 资源对象](#2-service-svc-资源对象)
@@ -43,6 +43,14 @@
     - [7.6 KubeVirt 虚拟机的网络模式 ](#76-kubevirt-虚拟机的网络模式-)
     - [7.7 UserDefinedNetwork (UDN) 资源：用户定义网络](#77-userdefinednetwork-udn-资源用户定义网络)
     - [⚗️ 7.8 KubeVirt 虚拟机组网方式分析](#️-78-kubevirt-虚拟机组网方式分析)
+      - [7.8.1 1️⃣ 虚拟机视角下 3 种组网模式可供选择](#781-1️⃣-虚拟机视角下-3-种组网模式可供选择)
+      - [7.8.2 2️⃣ 模式 3 中附加网卡类型可采用以下多种方式](#782-2️⃣-模式-3-中附加网卡类型可采用以下多种方式)
+      - [7.8.3 3️⃣ 模式 3 的网络流量路径](#783-3️⃣-模式-3-的网络流量路径)
+      - [7.8.4 4️⃣ 模式 3 的默认 Pod 网络 + OVN-Kubernetes localnet 附加网络 **拓扑示意**](#784-4️⃣-模式-3-的默认-pod-网络--ovn-kubernetes-localnet-附加网络-拓扑示意)
+      - [7.8.5 5️⃣ 模式 3 的默认 Pod 网络 + OVN-Kubernetes localnet 附加网络 **网络接口示意**：可参考上图中的网络接口名称](#785-5️⃣-模式-3-的默认-pod-网络--ovn-kubernetes-localnet-附加网络-网络接口示意可参考上图中的网络接口名称)
+      - [7.8.6 6️⃣ 模式 2 中采用 CUDN 的 **L2 拓扑**：同一广播域中跨节点虚拟机的通信（东西向流量）](#786-6️⃣-模式-2-中采用-cudn-的-l2-拓扑同一广播域中跨节点虚拟机的通信东西向流量)
+      - [7.8.7 7️⃣ 模式 2 中采用 CUDN 的 **L3 拓扑**：不同广播域中跨节点虚拟机的通信（东西向流量）](#787-7️⃣-模式-2-中采用-cudn-的-l3-拓扑不同广播域中跨节点虚拟机的通信东西向流量)
+      - [7.8.8 7️ 8️⃣ 模式 2 中采用 CUDN 的 **L3 拓扑**：虚拟机访问集群外部（南北向流量）](#788-7️-8️⃣-模式-2-中采用-cudn-的-l3-拓扑虚拟机访问集群外部南北向流量)
   - [🔥 8. OpenShift 集群网络类型](#-8-openshift-集群网络类型)
   - [参考链接](#参考链接)
 
@@ -768,15 +776,17 @@ UDN 实现主要网络接口：
 
 ### ⚗️ 7.8 KubeVirt 虚拟机组网方式分析
 
-1️⃣ VM 视角下 3 种组网模式可供选择：
+#### 7.8.1 1️⃣ 虚拟机视角下 3 种组网模式可供选择
 
 | **模式** | **guest 网卡** | **经过 NAD/Multus** | **外部可访问？** |
 | ----- | ----- | ----- | ----- |
-| 1. 默认网络 | eth0 = pod 默认网络（masquerade/bridge binding） | ❌（主 CNI 直供） | ✅ 经 Service/Route |
-| 2. UDN Primary | eth0 = UDN（仅支持 primary，L2/L3 overlay 拓扑） | ✅（UDN 自动生成 NAD →  Multus） | ❌ Geneve overlay，集群内逻辑网 |
-| 3. 双网卡 | eth0 = 默认网络 + eth1 = 普通 NAD 附加网络（macvlan/bridge/host-device/SR-IOV/**localnet** 等） | ✅（仅 eth1） | ✅ eth0 经 Service/Route；eth1 直连外部 |
+| **1. 默认网络** | eth0 = pod 默认网络（masquerade/bridge binding） | ❌（主 CNI 直供） | ✅ 经 Service/Route |
+| **2. UDN Primary** | eth0 = UDN（仅支持 primary，L2/L3 overlay 拓扑） | ✅（UDN 自动生成 NAD →  Multus） | ❌ Geneve overlay，集群内逻辑网 |
+| **3. 双网卡** | eth0 = 默认网络 + eth1 = 普通 NAD 附加网络（macvlan/bridge/host-device/SR-IOV/**localnet** 等） | ✅（仅 eth1） | ✅ eth0 经 Service/Route；eth1 直连外部 |
 
-2️⃣ 模式 3 中附加网卡类型可采用以下多种方式：
+> 说明：集群管理员可设置 CUDN（集群用户定义网络）连接多个 UDN
+
+#### 7.8.2 2️⃣ 模式 3 中附加网卡类型可采用以下多种方式
 
 | 附加网卡类型 | VM 支持 | 外部可访问？ | 性能 | 原理 |
 | ----- | ----- | ----- | ----- | ----- |
@@ -787,18 +797,18 @@ UDN 实现主要网络接口：
 | **localnet（NNCP + NAD）** | ✅ | ✅ | 高 | NNCP 在节点上配好承载桥（如 br0-ovs + ens4），NAD 声明 networkName=physnet 匹配 ovn-bridge-mappings="physnet:br0-ovs"，OVS 逻辑 localnet 端口映射到物理 underlay |
 | overlay 型 secondary UDN（Geneve） | ❌ | —— | 中 | 仅普通 pod 可用 |
 
-3️⃣ 模式3的网络流量路径，如下所示：
+#### 7.8.3 3️⃣ 模式 3 的网络流量路径
 
 ```plaintext
 guest eth0（默认 pod 网络）→ 集群内 Service/Route 访问（管理面、普通业务面）
 guest eth1（macvlan/host-device/SR-IOV/localnet）→ 直连物理外部网络（大流量、低时延、独立安全域）
 ```
 
-4️⃣ 模式3的默认 Pod 网络 + OVN-Kubernetes localnet 附加网络 **拓扑示意**：
+#### 7.8.4 4️⃣ 模式 3 的默认 Pod 网络 + OVN-Kubernetes localnet 附加网络 **拓扑示意**
 
 <img src="images/multus-nmstate-nncp-nad-arch.png" style="width:100%">
 
-5️⃣ 模式3的默认 Pod 网络 + OVN-Kubernetes localnet 附加网络 **网络接口示意**：可参考上图中的网络接口名称
+#### 7.8.5 5️⃣ 模式 3 的默认 Pod 网络 + OVN-Kubernetes localnet 附加网络 **网络接口示意**：可参考上图中的网络接口名称
 
 ```mermaid
 graph TB
@@ -880,6 +890,446 @@ virt-launcher pod 的网络命名空间中通过 nftable 的 masquerade 完成�
 ![virt-launcher-pod-masquerade-1](images/virt-launcher-pod-masquerade-1.png)
 
 ![virt-launcher-pod-masquerade-2](images/virt-launcher-pod-masquerade-2.png)
+
+#### 7.8.6 6️⃣ 模式 2 中采用 CUDN 的 **L2 拓扑**：同一广播域中跨节点虚拟机的通信（东西向流量）
+
+```mermaid
+graph TB
+    %% ========== 样式 ==========
+    classDef cudnsw fill:#d4f7d4,stroke:#333;
+    classDef cudnrt fill:#fff2cc,stroke:#333;
+    classDef defsw fill:#dbe9f9,stroke:#333;
+    classDef defrt fill:#f6d9ff,stroke:#333;
+    classDef pod fill:#ffe0b3,stroke:#333;
+    classDef phys fill:#e8e8e8,stroke:#333;
+    classDef flow stroke:#ff0000,stroke-width:6px,color:#ff0000,font-weight:bold;
+
+    %% ========== master01 节点层 ==========
+    subgraph N1["master01 节点"]
+        direction TB
+        subgraph P1["virt-launcher pod：virt-launcher-sakila-web-sszk9（命名空间 createudn-web，web VM）"]
+            G1["guest 网卡 eth1<br/>IP 192.168.1.5/24<br/>MAC 0a:58:c0:a8:01:05"]
+            T1["tap0（master: k6t-ovn-udn1 桥）<br/>qemu virtio-net 后端"]
+            K1["k6t 桥（无 IP，二层转发）"]
+            V1["veth 对端@if92<br/>iface-id=createudn.web.cluster.udn.fortunate.swallow_createudn-web_virt-launcher-sakila-web-sszk9"]
+        end
+        BI1["br-int (OVS)"]
+        GV1["geneve 隧道口 ovn-4fdd0c-0<br/>local_ip=192.168.50.10, remote_ip=192.168.50.11"]
+        BX1["br-ex (OVS)"]
+        PA1["patch 口对：<br/>patch-br-ex_master01-to-br-int ↔ patch-br-int-to-br-ex_master01（默认网络）<br/>patch-br-ex_cluster_udn_cluster.udn.fortunate.swallow_master01-to-br-int ↔ 对端（CUDN 专属）"]
+        E31["ens3 物理网卡<br/>IP 192.168.50.10"]
+        G1 --> T1
+        T1 --- K1
+        K1 --- V1
+        V1 --> BI1
+        BI1 --- GV1
+        BX1 --- PA1
+        BX1 --- E31
+    end
+
+    %% ========== master02 节点层 ==========
+    subgraph N2["master02 节点"]
+        direction TB
+        subgraph P2["virt-launcher pod：virt-launcher-sakila-db-mpq7b（命名空间 createudn-db，db VM）"]
+            G2["guest 网卡 eth1<br/>IP 192.168.1.4/24<br/>MAC 0a:58:c0:a8:01:04"]
+            T2["tap0（master: k6t-ovn-udn1 桥）<br/>qemu virtio-net 后端"]
+            K2["k6t 桥（无 IP，二层转发）"]
+            V2["veth 对端@if92<br/>iface-id=createudn.db.cluster.udn.fortunate.swallow_createudn-db_virt-launcher-sakila-db-mpq7b"]
+        end
+        BI2["br-int (OVS)"]
+        GV2["geneve 隧道口 ovn-xxxxxxxx-0<br/>local_ip=192.168.50.11, remote_ip=192.168.50.10"]
+        BX2["br-ex (OVS)<br/>masquerade 网关 169.254.0.2/17"]
+        PA2["patch 口对：<br/>patch-br-ex_master02-to-br-int ↔ patch-br-int-to-br-ex_master02（默认网络）<br/>patch-br-ex_cluster_udn_cluster.udn.fortunate.swallow_master02-to-br-int ↔ 对端（CUDN 专属）"]
+        E32["ens3 物理网卡<br/>IP 192.168.50.11"]
+        G2 --> T2
+        T2 --- K2
+        K2 --- V2
+        V2 --> BI2
+        BI2 --- GV2
+        BX2 --- PA2
+        BX2 --- E32
+    end
+
+    GV1 <-->|"Geneve underlay 192.168.50.0/24"| GV2
+
+    %% ========== CUDN 逻辑拓扑 ==========
+    subgraph CUDN["CUDN 逻辑拓扑（cluster.udn.fortunate.swallow，Layer2）"]
+        direction TB
+        LSUDN["逻辑交换机<br/>cluster_udn_cluster.udn.fortunate.swallow_ovn_layer2_switch<br/>大二层域 192.168.1.0/24（用户子网）<br/>+ join 子网 100.65.0.0/16（GR 互联）"]
+        RTUDN["CUDN 段路由器<br/>(rtos-..._ovn_layer2_switch 对接)"]
+
+        GRU1["逻辑路由器 GR_cluster_udn_cluster.udn.fortunate.swallow_master01<br/>(CUDN 网关路由器)"]
+        GRU2["逻辑路由器 GR_cluster_udn_cluster.udn.fortunate.swallow_master02<br/>(CUDN 网关路由器)"]
+
+        EXTU1["逻辑交换机 ext_cluster_udn_cluster.udn.fortunate.swallow_master01"]
+        EXTU2["逻辑交换机 ext_cluster_udn_cluster.udn.fortunate.swallow_master02"]
+
+        VMWEBP["端口 createudn.web.cluster.udn.fortunate.swallow_createudn-web_virt-launcher-sakila-web-sszk9<br/>192.168.1.5 (type: remote → master02/03)"]
+        VMDBP["端口 createudn.db.cluster.udn.fortunate.swallow_createudn-db_virt-launcher-sakila-db-mpq7b<br/>192.168.1.4（本地）"]
+        MGMT1["端口 k8s-cluster_udn_cluster.udn.fortunate.swallow_master01<br/>192.168.1.2（master01 节点管理口）"]
+        STORM3["端口 stor-cluster_udn_cluster.udn.fortunate.swallow_master03<br/>100.65.0.2/16 (type: remote, MAC 0a:58:64:41:00:02)"]
+
+        LSUDN ---|"端口对 stor-/rtos-cluster_udn_cluster.udn.fortunate.swallow_ovn_layer2_switch"| RTUDN
+        LSUDN ---|"端口 stor-..._master01（截图截断，推断 100.65.0.1/16）<br/>附加 anycast 网关 192.168.1.1"| GRU1
+        LSUDN ---|"端口 stor-..._master02 100.65.0.3/16 (type: remote)<br/>附加 anycast 网关 192.168.1.1"| GRU2
+        LSUDN --- STORM3
+        GRU1 ---|"端口 etor-GR_cluster_udn_cluster.udn.fortunate.swallow_master01（交换机侧）<br/>↔ rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master01（路由器侧，IP 169.254.0.11）"| EXTU1
+        GRU2 ---|"端口 etor-GR_cluster_udn_cluster.udn.fortunate.swallow_master02<br/>↔ rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master02"| EXTU2
+    end
+
+    %% ========== 默认网络逻辑拓扑 ==========
+    subgraph DEF["默认网络逻辑拓扑"]
+        direction TB
+        SWM1["逻辑交换机 master01（默认网络节点交换机）"]
+        SWM2["逻辑交换机 master02（默认网络节点交换机）"]
+        OCR["逻辑路由器 ovn_cluster_router"]
+        JOIN["逻辑交换机 join<br/>(100.64.0.0/16 默认 join 子网)"]
+        GRM1["逻辑路由器 GR_master01"]
+        GRM2["逻辑路由器 GR_master02"]
+        EXTM1["逻辑交换机 ext_master01"]
+        EXTM2["逻辑交换机 ext_master02"]
+        TSW["逻辑交换机 transit_switch<br/>100.88.0.0/16<br/>端口 tstor-master01（rtots-master01，100.88.0.1）<br/>tstor-master02（remote，100.88.0.3）<br/>tstor-master03（remote，100.88.0.2）"]
+
+        SWM1 ---|"端口 stor-master01 ↔ rtos-master01"| OCR
+        SWM2 ---|"端口 stor-master02 ↔ rtos-master02"| OCR
+        OCR ---|"端口 rtoj-ovn_cluster_router ↔ jtor-ovn_cluster_router"| JOIN
+        JOIN ---|"端口 rtoj-GR_master01 ↔ jtor-GR_master01"| GRM1
+        JOIN ---|"端口 rtoj-GR_master02 ↔ jtor-GR_master02"| GRM2
+        GRM1 ---|"端口 etor-GR_master01 ↔ rtoe-GR_master01"| EXTM1
+        GRM2 ---|"端口 etor-GR_master02 ↔ rtoe-GR_master02"| EXTM2
+        TSW ---|"tstor- 端口（GR 间骨干，服务 EgressIP）"| GRM1
+        TSW ---|"tstor- 端口"| GRM2
+    end
+
+    %% ========== 物理网络 ==========
+    subgraph PHYS["物理网络"]
+        U1["underlay 网络 192.168.50.0/24<br/>(节点互联/Geneve 承载)"]
+        EXT["外部网络 / 集群南北向出口"]
+    end
+
+    %% ========== 端口绑定关系（OVS ↔ 逻辑拓扑） ==========
+    V1 -.->|"iface-id 绑定（CUDN 端口）"| LSUDN
+    V2 -.->|"iface-id 绑定（CUDN 端口）"| LSUDN
+    BI1 -.->|"iface-id=k8s-<pod>（默认网络端口）"| SWM1
+    BI2 -.->|"iface-id=k8s-<pod>（默认网络端口）"| SWM2
+    EXTU1 ---|"localnet 端口 br-ex_cluster_udn_cluster.udn.fortunate.swallow_master01<br/>+ 专属 patch"| PA1
+    EXTU2 ---|"localnet 端口 br-ex_cluster_udn_cluster.udn.fortunate.swallow_master02<br/>+ 专属 patch"| PA2
+    EXTM1 ---|"localnet 端口 br-ex_master01 + patch"| PA1
+    EXTM2 ---|"localnet 端口 br-ex_master02 + patch"| PA2
+    E31 --> U1
+    E32 --> U1
+    U1 --> EXT
+
+    %% ========== 东西向流量路径（web VM → db VM，纯二层） ==========
+    G1 ==>|"①"| T1
+    T1 ==>|"②"| K1
+    K1 ==>|"③"| V1
+    V1 ==>|"④ br-int"| BI1
+    BI1 ==>|"⑤ 进入 CUDN L2 交换机"| LSUDN
+    LSUDN ==>|"⑥ MAC 查表 → Geneve 直达（不经路由器）"| GV1
+    GV1 ==>|"⑦ 隧道"| GV2
+    GV2 ==>|"⑧ 解封装回交换机"| BI2
+    BI2 ==>|"⑨"| V2
+    V2 ==>|"⑩"| K2
+    K2 ==>|"⑪"| T2
+    T2 ==>|"⑫ 送达 db VM"| G2
+
+    %% ========== 南北向流量路径（VM → 外部，经 GR 双 SNAT） ==========
+    G2 -.->|"南北向：→ anycast 网关 192.168.1.1（本地 GR）→ GR SNAT 169.254.x → ext → br-ex → SNAT 节点 IP → ens3"| GRU2
+
+    class LSUDN,EXTU1,EXTU2 cudnsw;
+    class RTUDN,GRU1,GRU2 cudnrt;
+    class SWM1,SWM2,JOIN,EXTM1,EXTM2,TSW defsw;
+    class OCR,GRM1,GRM2 defrt;
+    class G1,T1,K1,V1,G2,T2,K2,V2 pod;
+    class BI1,BI2,GV1,GV2,BX1,BX2,PA1,PA2,E31,E32,U1,EXT phys;
+    class G1,T1,K1,V1,BI1,LSUDN,GV1,GV2,BI2,V2,K2,T2,G2 flow;
+```
+
+#### 7.8.7 7️⃣ 模式 2 中采用 CUDN 的 **L3 拓扑**：不同广播域中跨节点虚拟机的通信（东西向流量）
+
+```mermaid
+graph TB
+    %% ========== 样式 ==========
+    classDef flow_red stroke:#ff0000,stroke-width:6px,color:#ff0000,font-weight:bold;
+    classDef cudnsw fill:#d4f7d4,stroke:#333;
+    classDef cudnrt fill:#fff2cc,stroke:#333;
+    classDef defsw fill:#dbe9f9,stroke:#333;
+    classDef defrt fill:#f6d9ff,stroke:#333;
+    classDef pod fill:#ffe0b3,stroke:#333;
+    classDef phys fill:#e8e8e8,stroke:#333;
+
+    %% ========== master01 节点层 ==========
+    subgraph N1["master01 节点"]
+        direction TB
+        subgraph P1["virt-launcher pod（web VM）"]
+            G1["guest eth1<br/>IP 192.168.1.11/24，默认网关 192.168.1.1"]
+            T1["tap0（qemu virtio-net 后端）<br/>master: k6t 桥"]
+            V1["veth 对端@if92<br/>iface-id=createudn.web.cluster.udn.fortunate.swallow_createudn-web_virt-launcher-sakila-web-sszk9"]
+        end
+        BI1["br-int (OVS)"]
+        GV1["geneve 隧道口 ovn-4fdd0c-0<br/>local_ip=192.168.50.10, remote_ip=192.168.50.11"]
+        BX1["br-ex (OVS)<br/>节点 IP 192.168.50.10（shared-gateway 模式：IP 在 br-ex 内部口）"]
+        PA1["patch 口对：<br/>patch-br-ex_master01-to-br-int ↔ patch-br-int-to-br-ex_master01（默认网络）<br/>patch-br-ex_cluster_udn_cluster.udn.fortunate.swallow_master01-to-br-int ↔ 对端（CUDN 专属）"]
+        E31["ens3 物理网卡"]
+        G1 --> T1
+        T1 --- V1
+        V1 --> BI1
+        BI1 --- GV1
+        BX1 --- PA1
+        BX1 --- E31
+    end
+
+    %% ========== master02 节点层 ==========
+    subgraph N2["master02 节点"]
+        direction TB
+        subgraph P2["virt-launcher pod（db VM）"]
+            G2["guest eth1<br/>IP 192.168.2.11/24，默认网关 192.168.2.1"]
+            T2["tap0（qemu virtio-net 后端）<br/>master: k6t 桥"]
+            V2["veth 对端@if92<br/>iface-id=createudn.db.cluster.udn.fortunate.swallow_createudn-db_virt-launcher-sakila-db-mpq7b"]
+        end
+        BI2["br-int (OVS)"]
+        GV2["geneve 隧道口 ovn-xxxxxxxx-0<br/>local_ip=192.168.50.11, remote_ip=192.168.50.10"]
+        BX2["br-ex (OVS)<br/>节点 IP 192.168.50.11（shared-gateway 模式）"]
+        PA2["patch 口对：<br/>patch-br-ex_master02-to-br-int ↔ patch-br-int-to-br-ex_master02（默认网络）<br/>patch-br-ex_cluster_udn_cluster.udn.fortunate.swallow_master02-to-br-int ↔ 对端（CUDN 专属）"]
+        E32["ens3 物理网卡"]
+        G2 --> T2
+        T2 --- V2
+        V2 --> BI2
+        BI2 --- GV2
+        BX2 --- PA2
+        BX2 --- E32
+    end
+
+    GV1 <-->|"Geneve underlay 192.168.50.0/24"| GV2
+
+    %% ========== CUDN 逻辑拓扑（双网段 = Layer3：每子网一座逻辑交换机） ==========
+    subgraph CUDN["CUDN 逻辑拓扑（cluster.udn.fortunate.swallow）"]
+        direction TB
+        LSUDN1["逻辑交换机：cluster_udn_cluster.udn.fortunate.swallow_ovn_layer2_switch（子网1）<br/>192.168.1.0/24，anycast 网关 192.168.1.1（每个节点 GR 均携带）"]
+        LSUDN2["逻辑交换机：cluster_udn_cluster.udn.fortunate.swallow_ovn_layer2_switch（子网2）<br/>192.168.2.0/24，anycast 网关 192.168.2.1"]
+        GRU1["逻辑路由器：GR_cluster_udn_cluster.udn.fortunate.swallow_master01（master01 网关路由器）<br/>子网1 侧端口 stor-..._master01：joinIP 100.65.0.1/16 + 附加地址 192.168.1.1<br/>ext 侧端口 rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master01：169.254.0.11"]
+        GRU2["逻辑路由器：GR_cluster_udn_cluster.udn.fortunate.swallow_master02（master02 网关路由器）<br/>子网2 侧端口 stor-..._master02：joinIP 100.65.0.3/16 + 附加地址 192.168.2.1<br/>ext 侧端口 rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master02：169.254.0.x"]
+        EXTU1["逻辑交换机：ext_cluster_udn_cluster.udn.fortunate.swallow_master01<br/>localnet 端口 br-ex_cluster_udn_cluster.udn.fortunate.swallow_master01 → 物理 br-ex（专属 patch）"]
+        EXTU2["逻辑交换机：ext_cluster_udn_cluster.udn.fortunate.swallow_master02<br/>localnet 端口 br-ex_cluster_udn_cluster.udn.fortunate.swallow_master02 → 物理 br-ex（专属 patch）"]
+
+        LSUDN1 ---|"网关 192.168.1.1 = GRU1 在子网1 的 LRP（anycast）"| GRU1
+        LSUDN2 ---|"网关 192.168.2.1 = GRU2 在子网2 的 LRP（anycast）"| GRU2
+        GRU1 ---|"端口 etor-GR_cluster_udn_cluster.udn.fortunate.swallow_master01 ↔ rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master01"| EXTU1
+        GRU2 ---|"端口 etor-GR_cluster_udn_cluster.udn.fortunate.swallow_master02 ↔ rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master02"| EXTU2
+    end
+
+    %% ========== 默认网络逻辑拓扑 ==========
+    subgraph DEF["默认网络逻辑拓扑"]
+        direction TB
+        SWM1["逻辑交换机：master01（默认网络节点交换机）"]
+        SWM2["逻辑交换机：master02（默认网络节点交换机）"]
+        OCR["逻辑路由器：ovn_cluster_router"]
+        JOIN["逻辑交换机：join（100.64.0.0/16）"]
+        GRM1["逻辑路由器：GR_master01"]
+        GRM2["逻辑路由器：GR_master02"]
+        EXTM1["逻辑交换机：ext_master01"]
+        EXTM2["逻辑交换机：ext_master02"]
+        TSW["逻辑交换机：transit_switch（100.88.0.0/16）<br/>tstor-master01（rtots-master01，100.88.0.1）/ tstor-master02（remote）/ tstor-master03（remote）"]
+
+        SWM1 ---|"端口 stor-master01 ↔ rtos-master01"| OCR
+        SWM2 ---|"端口 stor-master02 ↔ rtos-master02"| OCR
+        OCR ---|"端口 rtoj-ovn_cluster_router ↔ jtor-ovn_cluster_router"| JOIN
+        JOIN ---|"端口 rtoj-GR_master01 ↔ jtor-GR_master01"| GRM1
+        JOIN ---|"端口 rtoj-GR_master02 ↔ jtor-GR_master02"| GRM2
+        GRM1 ---|"端口 etor-GR_master01 ↔ rtoe-GR_master01"| EXTM1
+        GRM2 ---|"端口 etor-GR_master02 ↔ rtoe-GR_master02"| EXTM2
+        TSW ---|"tstor- 端口（默认网络 GR 间骨干，服务 EgressIP）"| GRM1
+        TSW ---|"tstor- 端口"| GRM2
+    end
+
+    %% ========== 物理网络 ==========
+    subgraph PHYS["物理网络"]
+        U1["underlay 网络 192.168.50.0/24<br/>节点互联 / Geneve 隧道承载"]
+        EXT["外部网络 / 集群南北向出口"]
+    end
+
+    %% ========== 端口绑定关系 ==========
+    V1 -.->|"iface-id 绑定（CUDN 子网1 端口）"| LSUDN1
+    V2 -.->|"iface-id 绑定（CUDN 子网2 端口）"| LSUDN2
+    BI1 -.->|"iface-id=k8s-<pod>（默认网络端口）"| SWM1
+    BI2 -.->|"iface-id=k8s-<pod>（默认网络端口）"| SWM2
+    EXTU1 ---|"localnet 口 + CUDN 专属 patch"| PA1
+    EXTM1 ---|"localnet 口 br-ex_master01 + patch"| PA1
+    EXTU2 ---|"localnet 口 + CUDN 专属 patch"| PA2
+    EXTM2 ---|"localnet 口 br-ex_master02 + patch"| PA2
+    E31 --> U1
+    E32 --> U1
+    U1 --> EXT
+
+    %% ========== 红色流量路径：web VM（192.168.1.x）→ db VM（192.168.2.x）跨节点跨网段 ==========
+    G1 ==>|"① 跨网段包 dst=192.168.2.11，发往本网关 192.168.1.1"| T1
+    T1 ==>|"②"| V1
+    V1 ==>|"③ 进入 br-int"| BI1
+    BI1 ==>|"④ 进入 CUDN 子网1 逻辑交换机"| LSUDN1
+    LSUDN1 ==>|"⑤ L3 转发：dst 非本子网 → 命中网关，送本节点 GR"| GRU1
+    GRU1 ==>|"⑥ GR 查路由：192.168.2.0/24 在对端节点 → next-hop 对端 joinIP 100.65.0.3，封装 Geneve"| GV1
+    GV1 ==>|"⑦ underlay 192.168.50.0/24（ens3）"| GV2
+    GV2 ==>|"⑧ 解封装，命中对端 GR"| GRU2
+    GRU2 ==>|"⑨ 从网关 192.168.2.1 侧路由回子网2 交换机"| LSUDN2
+    LSUDN2 ==>|"⑩ 二层寻址 db VM MAC → 出端口"| BI2
+    BI2 ==>|"⑪"| V2
+    V2 ==>|"⑫"| T2
+    T2 ==>|"⑬ 送达 db VM（192.168.2.11）"| G2
+
+    class LSUDN1,LSUDN2,EXTU1,EXTU2 cudnsw;
+    class GRU1,GRU2 cudnrt;
+    class SWM1,SWM2,JOIN,EXTM1,EXTM2,TSW defsw;
+    class OCR,GRM1,GRM2 defrt;
+    class G1,T1,V1,G2,T2,V2 pod;
+    class BI1,BI2,GV1,GV2,BX1,BX2,PA1,PA2,E31,E32,U1,EXT phys;
+    class G1,T1,V1,BI1,LSUDN1,GRU1,GV1,GV2,GRU2,LSUDN2,BI2,V2,T2,G2 flow_red;
+```
+
+#### 7.8.8 7️ 8️⃣ 模式 2 中采用 CUDN 的 **L3 拓扑**：虚拟机访问集群外部（南北向流量）
+
+```mermaid
+graph TB
+    %% ========== 样式 ==========
+    classDef flow_out stroke:#ff0000,stroke-width:6px,color:#ff0000,font-weight:bold;
+    classDef flow_l2 stroke:#ff9900,stroke-width:4px,stroke-dasharray:5 5,color:#ff9900;
+    classDef cudnsw fill:#d4f7d4,stroke:#333;
+    classDef cudnrt fill:#fff2cc,stroke:#333;
+    classDef defsw fill:#dbe9f9,stroke:#333;
+    classDef defrt fill:#f6d9ff,stroke:#333;
+    classDef pod fill:#ffe0b3,stroke:#333;
+    classDef phys fill:#e8e8e8,stroke:#333;
+
+    %% ========== master01 节点层 ==========
+    subgraph N1["master01 节点"]
+        direction TB
+        subgraph P1["virt-launcher pod（web VM）"]
+            G1["guest eth1<br/>IP 192.168.1.5/24，网关 192.168.1.1"]
+            T1["tap0 → k6t 桥（二层转发）"]
+            V1["veth 对端@if92<br/>iface-id=createudn.web.cluster.udn.fortunate.swallow_createudn-web_virt-launcher-sakila-web-sszk9"]
+        end
+        BI1["br-int (OVS)"]
+        GV1["geneve 隧道口 ovn-4fdd0c-0<br/>local_ip=192.168.50.10"]
+        BX1["br-ex (OVS)<br/>节点 IP 192.168.50.10（shared-gateway：IP 在 br-ex 内部口）"]
+        PA1["patch 口对：<br/>patch-br-ex_cluster_udn_cluster.udn.fortunate.swallow_master01-to-br-int ↔ 对端（CUDN 专属）<br/>patch-br-ex_master01-to-br-int ↔ patch-br-int-to-br-ex_master01（默认网络）"]
+        E31["ens3 物理网卡<br/>无 IP（桥接入 br-ex）"]
+        G1 --> T1
+        T1 --- V1
+        V1 --> BI1
+        BI1 --- GV1
+        BX1 --- PA1
+        BX1 --- E31
+    end
+
+    %% ========== master02 节点层 ==========
+    subgraph N2["master02 节点"]
+        direction TB
+        subgraph P2["virt-launcher pod（db VM）"]
+            G2["guest eth1<br/>IP 192.168.1.4/24"]
+            T2["tap0 → k6t 桥（二层转发）"]
+            V2["veth 对端@if92<br/>iface-id=createudn.db.cluster.udn.fortunate.swallow_createudn-db_virt-launcher-sakila-db-mpq7b"]
+        end
+        BI2["br-int (OVS)"]
+        GV2["geneve 隧道口<br/>local_ip=192.168.50.11"]
+        BX2["br-ex (OVS)<br/>节点 IP 192.168.50.11"]
+        E32["ens3 物理网卡（无 IP）"]
+        G2 --> T2
+        T2 --- V2
+        V2 --> BI2
+        BI2 --- GV2
+        BX2 --- E32
+    end
+
+    GV1 <-->|"Geneve underlay 192.168.50.0/24"| GV2
+
+    %% ========== CUDN 逻辑拓扑 ==========
+    subgraph CUDN["CUDN 逻辑拓扑（两套节点共用一张）"]
+        LSUDN["逻辑交换机：cluster_udn_cluster.udn.fortunate.swallow_ovn_layer2_switch<br/>大二层域 192.168.1.0/24 + join 子网 100.65.0.0/16"]
+        GRU1["逻辑路由器：GR_cluster_udn_cluster.udn.fortunate.swallow_master01"]
+        GRU2["逻辑路由器：GR_cluster_udn_cluster.udn.fortunate.swallow_master02"]
+        EXTU1["逻辑交换机：ext_cluster_udn_cluster.udn.fortunate.swallow_master01"]
+        EXTU2["逻辑交换机：ext_cluster_udn_cluster.udn.fortunate.swallow_master02"]
+
+        LSUDN ---|"端口 stor-..._master01（交换机侧）↔ rtos-...（路由器侧）<br/>joinIP 100.65.0.1/16 + 附加 anycast 网关 192.168.1.1"| GRU1
+        LSUDN ---|"端口 stor-..._master02 100.65.0.3/16 (type: remote)"| GRU2
+        GRU1 ---|"端口 rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master01<br/>IP: 169.254.0.11（masquerade）"| EXTU1
+        GRU2 ---|"端口 rtoe-GR_cluster_udn_cluster.udn.fortunate.swallow_master02"| EXTU2
+    end
+
+    %% ========== 默认网络逻辑拓扑 ==========
+    subgraph DEF["默认网络逻辑拓扑"]
+        SWM1["逻辑交换机：master01（默认网络节点交换机）"]
+        SWM2["逻辑交换机：master02（默认网络节点交换机）"]
+        OCR["逻辑路由器：ovn_cluster_router"]
+        JOIN["逻辑交换机：join（100.64.0.0/16）"]
+        GRM1["逻辑路由器：GR_master01"]
+        GRM2["逻辑路由器：GR_master02"]
+        EXTM1["逻辑交换机：ext_master01"]
+        EXTM2["逻辑交换机：ext_master02"]
+        TSW["逻辑交换机：transit_switch（100.88.0.0/16）"]
+
+        SWM1 ---|"stor-master01 ↔ rtos-master01"| OCR
+        SWM2 ---|"stor-master02 ↔ rtos-master02"| OCR
+        OCR ---|"rtoj-ovn_cluster_router ↔ jtor-ovn_cluster_router"| JOIN
+        JOIN ---|"rtoj-GR_master01 ↔ jtor-GR_master01"| GRM1
+        JOIN ---|"rtoj-GR_master02 ↔ jtor-GR_master02"| GRM2
+        GRM1 ---|"etor-GR_master01 ↔ rtoe-GR_master01"| EXTM1
+        GRM2 ---|"etor-GR_master02 ↔ rtoe-GR_master02"| EXTM2
+        TSW ---|"tstor- 端口（GR 间骨干）"| GRM1
+        TSW ---|"tstor- 端口"| GRM2
+    end
+
+    %% ========== 物理网络 ==========
+    subgraph PHYS["物理网络"]
+        U1["underlay 网络 192.168.50.0/24"]
+        EXT["外部网络 / Internet"]
+    end
+
+    %% ========== 端口绑定关系 ==========
+    BI1 -.->|"iface-id 绑定：createudn.web_...-sszk9（192.168.1.5）"| LSUDN
+    BI2 -.->|"iface-id 绑定：createudn.db_...-mpq7b（192.168.1.4）"| LSUDN
+    BI1 -.->|"iface-id=k8s-<pod>（默认网络）"| SWM1
+    BI2 -.->|"iface-id=k8s-<pod>（默认网络）"| SWM2
+    EXTU1 ---|"localnet 口 br-ex_cluster_udn_..._master01 + CUDN 专属 patch"| PA1
+    EXTM1 ---|"localnet 口 br-ex_master01 + patch"| PA1
+    E31 --> U1
+    E32 --> U1
+    U1 --> EXT
+
+    %% ========== 路径 1（红色加粗）：web VM → 外部网络（南北向） ==========
+    G1 ==>|"① 访问外网，发给网关 192.168.1.1"| T1
+    T1 ==>|"②"| V1
+    V1 ==>|"③ br-int"| BI1
+    BI1 ==>|"④ 进入 CUDN L2 交换机"| LSUDN
+    LSUDN ==>|"⑤ 命中 anycast 网关"| GRU1
+    GRU1 ==>|"⑥ SNAT#1：192.168.1.5 → 169.254.0.x（masquerade），从 rtoe 口出"| EXTU1
+    EXTU1 ==>|"⑦ localnet 口经专属 patch"| PA1
+    PA1 ==>|"⑧ 到物理 br-ex"| BX1
+    BX1 ==>|"⑨ SNAT#2：169.254.0.x → 192.168.50.10（节点 IP），出 ens3"| E31
+    E31 ==>|"⑩ underlay"| U1
+    U1 ==>|"⑪ 到达外部网络"| EXT
+
+    %% ========== 路径 2（橙色虚线）：web VM → db VM（东西向，同网段不过 GR） ==========
+    G1 -.->|"①"| T1
+    T1 -.->|"②"| V1
+    V1 -.->|"③"| BI1
+    BI1 -.->|"④ MAC 查表"| LSUDN
+    LSUDN -.->|"⑤ 走 Geneve 隧道直达对端"| GV1
+    GV1 -.->|"⑥ underlay"| GV2
+    GV2 -.->|"⑦ 解封装回交换机"| BI2
+    BI2 -.->|"⑧"| V2
+    V2 -.->|"⑨"| T2
+    T2 -.->|"⑩ 送达 db VM"| G2
+
+    class LSUDN,EXTU1,EXTU2 cudnsw;
+    class GRU1,GRU2 cudnrt;
+    class SWM1,SWM2,JOIN,EXTM1,EXTM2,TSW defsw;
+    class OCR,GRM1,GRM2 defrt;
+    class G1,T1,V1,G2,T2,V2 pod;
+    class BI1,BI2,GV1,GV2,BX1,BX2,PA1,E31,E32,U1,EXT phys;
+    class G1,T1,V1,BI1,LSUDN,GRU1,EXTU1,PA1,BX1,E31,U1,EXT flow_out;
+    class G2,T2,V2,BI2,GV1,GV2 flow_l2;
+```
 
 ## 🔥 8. OpenShift 集群网络类型
 

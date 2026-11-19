@@ -22,8 +22,10 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
   - [5. virtctl 命令行使用](#5-virtctl-命令行使用)
     - [5.1 虚拟机信息查询](#51-虚拟机信息查询)
     - [5.2 暴露虚拟机被外部访问](#52-暴露虚拟机被外部访问)
-    - [5.3 导出虚拟机磁盘镜像](#53-导出虚拟机磁盘镜像)
+    - [5.3 导出虚拟机](#53-导出虚拟机)
     - [5.4 导入虚拟机](#54-导入虚拟机)
+    - [5.5 管理虚拟机快照（snapshot）](#55-管理虚拟机快照snapshot)
+    - [5.6 管理虚拟机克隆](#56-管理虚拟机克隆)
     - [运行临时测试 Pod](#运行临时测试-pod)
   - [6. OpenShift 虚拟化的存储](#6-openshift-虚拟化的存储)
     - [6.1 虚拟机磁盘的存在方式](#61-虚拟机磁盘的存在方式)
@@ -233,22 +235,43 @@ $ virtctl expose vm hello-web --name=hello-web --type=ClusterIP --port=80 --targ
 #创建名为 hello-web 虚拟机的 service 资源
 ```
 
-### 5.3 导出虚拟机磁盘镜像
+### 5.3 导出虚拟机
 
 ```bash
-$ oc get vmexport    #查看 VirtualMachineExport 资源
+$ oc get vmexport
 NAME            SOURCEKIND       SOURCENAME   PHASE
 fedora-export   VirtualMachine   fedora-vm    Ready
-$ oc describe vmexport/fedora-export
+#查看 VirtualMachineExport 资源
 
-$ virtctl vmexport create \
-  --vm=fedora-vm \
-  fedora-export
+$ oc describe vmexport/fedora-export
+#查看指定的 VirtualMachineExport 资源信息
+```
+
+**VirtualMachineExport** 资源定义示意：
+
+```yaml
+# file: fedora-export.yaml
+apiVersion: export.kubevirt.io/v1beta1
+kind: VirtualMachineExport
+metadata:
+  name: fedora-export
+  namespace: vms
+spec:
+  source:
+    apiGroup: "kubevirt.io"
+    kind: VirtualMachine
+    name: fedora-vm  #要导出的虚拟机的名称
+  ttlDuration: 1h    #⾃动删除导出内容前的等待时间
+```
+
+导出虚拟机，并下载 **虚拟机清单捆绑包** 或 **虚拟机磁盘卷镜像**：
+
+```bash
+$ virtctl vmexport create --vm=fedora-vm fedora-export
 VirtualMachineExport 'vms/fedora-export' created successfully
 #指定虚拟机名称导出虚拟机
 
-$ virtctl vmexport download \
-  fedora-export \
+$ virtctl vmexport download fedora-export \
   --keep-vme \
   --manifest \
   --include-secret \
@@ -259,8 +282,8 @@ VirtualMachineExport 'vms/fedora-export' created successfully
 #--include-secret 选项：在清单捆绑包中包含导出令牌机密。
 #--output 选项：导出虚拟机的清单⽂件名。
 
-$ virtctl vmexport download \
-  fedora-export \
+🔥 可直接下载导出的虚拟机磁盘，并同时创建 VirtualMachineExport 资源。
+$ virtctl vmexport download fedora-export \
   --keep-vme \
   --volume fedora-vm \
   --output fedora-vm-disk.img.gz
@@ -273,6 +296,8 @@ Download finished successfully
 #   1. 为了确保数据⼀致性，必须先停⽌虚拟机，然后再导出。
 #   2. 如果虚拟机正在运⾏，VirtualMachineExport 资源将保持 Pending 状态，直到虚拟机关闭为⽌。
 ```
+
+![virtctl-vmexport](images/virtctl-vmexport.png)
 
 若要从正在运⾏的虚拟机导出数据，必须先创建虚拟机快照（snapshot），然后使⽤ virtctl vmexport 命令从这个快照导出虚拟机。
 
@@ -312,11 +337,10 @@ secret/header-secret-fedora-export created
 OpenShift 虚拟化可以导⼊使⽤ ISO、raw 或 qcow2 格式的磁盘镜像。
 
 ```bash
-$ virtctl image-upload dv \
-  fedora-rootdisk \  #1
+$ virtctl image-upload dv fedora-rootdisk \  #1
   --size 30Gi \  #2
-  --image-path fedora-vm-disk.img.gz \  #3
-  --storage-class ocs-external-storagecluster-ceph-rbd-virtualization  #4
+  --storage-class ocs-external-storagecluster-ceph-rbd-virtualization  #3
+  --image-path fedora-vm-disk.img.gz \  #4
 PVC vms/fedora-rootdisk not found
 DataVolume vms/fedora-rootdisk created
 Waiting for PVC fedora-rootdisk upload pod to be ready...
@@ -329,13 +353,175 @@ Processing completed successfully
 Uploading fedora-vm-disk.img.gz completed successfully
 #1. 要创建的数据卷的名称
 #2. 数据卷的⼤⼩，必须⾜够⼤以便能够导⼊镜像
-#3. 本地计算机上要导⼊的磁盘镜像的路径
-#4. 数据卷的存储类
+#3. 数据卷的存储类
+#4. 本地计算机上要导⼊的磁盘镜像的路径
 
-$ virtctl create vm --name fedora-import \
-  --volume-pvc src:fedora-rootdisk | oc apply -f -
+$ virtctl create vm --name fedora-import --volume-pvc src:fedora-rootdisk | oc apply -f -
 virtualmachine.kubevirt.io/fedora-import created
 #从导入的虚拟机磁盘，创建虚拟机。
+```
+
+![virtctl-image-upload](images/virtctl-image-upload.png)
+
+### 5.5 管理虚拟机快照（snapshot）
+
+1️⃣ 创建虚拟机快照：
+
+**VirtualMachineSnapshot** 资源定义示意：
+
+```yaml
+# file: mariadb-server-20250905.yaml
+apiVersion: snapshot.kubevirt.io/v1beta1
+kind: VirtualMachineSnapshot
+metadata:
+  name: mariadb-server-20250905
+  namespace: my-project
+spec:
+  source:
+    apiGroup: kubevirt.io
+    kind: VirtualMachine
+    name: mariadb-server
+```
+
+```bash
+$ oc apply -f mariadb-server-20250905.yaml
+#创建 mariadb-server 虚拟机快照
+```
+
+2️⃣ 恢复虚拟机快照：
+
+必须先停⽌虚拟机，然后才能恢复快照。要恢复快照，先定义 VirtualMachineRestore 资源。
+
+```bash
+$ oc get virtualmachinesnapshot
+NAME                     SOURCEKIND     SOURCENAME     PHASE     READYTOUSE ...
+db-before-schema         VirtualMachine mariadb-server Succeeded true       ...
+mariadb-server-20250905  VirtualMachine mariadb-server Succeeded true       ...
+#查看当前项目中的虚拟机快照列表信息
+```
+
+```yaml
+# file: restore-db.yaml
+apiVersion: snapshot.kubevirt.io/v1beta1
+kind: VirtualMachineRestore
+metadata:
+  name: restore-db
+spec:
+  target:
+    apiGroup: kubevirt.io
+    kind: VirtualMachine
+    name: mariadb-server
+  virtualMachineSnapshotName: mariadb-server-20250905    #指定虚拟机快照进行虚拟机恢复
+```
+
+```bash
+$ oc apply -f restore-db.yaml
+#恢复虚拟机快照
+```
+
+3️⃣ 删除虚拟机快照：
+
+快照会占⽤后端存储上的磁盘空间，因此请删除不再使⽤的快照。
+
+```bash
+$ oc delete virtualmachinesnapshot mariadb-server-20250905
+virtualmachinesnapshot.snapshot.kubevirt.io "mariadb-server-20250905" deleted
+```
+
+4️⃣ 复制 Kubernetes 卷快照：
+
+虚拟机快照依赖于 Kubernetes 卷快照（VolumeSnapshot）。在拍摄虚拟机快照时，OpenShift 虚拟化为每个虚拟机磁盘创建⼀个 Kubernetes
+卷快照。如果虚拟机有四个磁盘使⽤⽀持快照的存储类，则 OpenShift 虚拟化会创建四个 Kubernetes 卷快照，每个磁盘各⼀个。
+
+```bash
+$ oc get volumesnapshots
+NAME                                       SOURCEPVC
+vmsnapshot-…-volume-dbdata           ...   mariadb-server-dbdata-…
+vmsnapshot-…-volume-dbredo           ...   mariadb-server-dbredo-…
+vmsnapshot-…-volume-dbundo           ...   mariadb-server-dbundo-…
+vmsnapshot-…-volume-mariadb-server   ...   mariadb-server
+```
+
+复制个别磁盘并将它附加到虚拟机：可以将 Kubernetes 卷快照恢复为新的 PVC。然后，可以将新 PVC 附加为虚拟机磁盘并访问其内容。复制虚拟机磁盘快照并将其附加到虚拟机，可⽤于检查磁盘的内容，或将相同的初始数据⽤于多个虚拟机。**卷快照将克隆为附加到虚拟机的 PVC。**
+
+### 5.6 管理虚拟机克隆
+
+1️⃣ **克隆整个虚拟机**：
+
+克隆的虚拟机应处于关机状态，克隆正在的运行的虚拟机可能会造成数据不一致。
+
+```bash
+#生成 VirtualMachineClone 资源定义
+$ virtctl create clone --source-name golden-vm \
+  --target-name new-vm
+apiVersion: clone.kubevirt.io/v1alpha1
+kind: VirtualMachineClone
+metadata:
+  creationTimestamp: null
+  name: clone-rglbs
+spec:
+  source:    #定义要克隆的源虚拟机
+    apiGroup: kubevirt.io
+    kind: VirtualMachine
+    name: golden-vm
+  target:    #定义从克隆创建的新虚拟机的名称
+    apiGroup: kubevirt.io
+    kind: VirtualMachine
+    name: new-vm
+  template: {}
+status: {}
+```
+
+```bash
+$ oc apply -f <virtualmachineclone_manifest>.yaml
+#创建 VirtualMachineClone 资源
+
+$ oc get virtualmachineclone
+#查看 VirtualMachineClone 资源
+```
+
+2️⃣ **克隆虚拟机磁盘**：
+
+OpenShift 虚拟化中的 `StorageProfile` 资源中使用 `cloneStrategy` 定义了虚拟机克隆相关的策略。如下所示，StorageProfile 中关联的存储类与克隆策略：
+
+![storageprofile-clonestrategy](images/storageprofile-clonestrategy.png)
+
+在创建或克隆整个虚拟机时，OpenShift 虚拟化会创建所需的 DataVolume 资源。也就是说，**使用 DataVolume 资源编排克隆过程**。因此，克隆单个磁盘需要创建 DataVolume 资源。在删除虚拟机时，OpenShift 虚拟化也会删除关联的 DataVolume 资源以及底层的 PVC 和 PV 资源。**OpenShift 虚拟化不会⾃动删除独⽴于虚拟机创建的 DataVolume 资源，可以将 DataVolume 资源重新⽤于其他虚拟机。**
+
+克隆虚拟机磁盘所需的 DataVolume 资源定义如下：
+
+```yaml
+# file: documenrootDV.yaml
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataVolume
+metadata:
+  name: documentroot-clone1
+spec:
+  storage:    #提供新的磁盘特征。磁盘⼤⼩必须等于或⼤于源 PVC ⼤⼩。
+    resources:
+      requests:
+        storage: 1Gi
+    storageClassName: ocs-external-storagecluster-ceph-rbd-virtualization
+  source:    #提供要克隆的 PVC 的详细信息。
+    pvc:
+      name: documentroot
+      namespace: golden-vms
+```
+
+```bash
+$ oc apply -f documenrootDV.yaml
+datavolume.cdi.kubevirt.io/documentroot-clone1 created
+#执行克隆虚拟机磁盘
+
+$ oc get datavolume
+NAME                  PHASE            PROGRESS   RESTARTS   AGE
+documentroot-clone1   CloneInProgress                         10m
+#注意：如果使⽤源 PVC 的虚拟机正在运⾏，那么 DataVolume 资源会停留在 CloneInProgress 阶段。
+
+$ oc get datavolume
+NAME                  PHASE       PROGRESS   RESTARTS   AGE
+documentroot-clone1   Succeeded                         24m
+#注意：停⽌虚拟机后，克隆过程将完成。可以将与 DataVolume 资源同名的新 PVC 附加到虚拟机， 然后访问其内容。 
 ```
 
 ### 运行临时测试 Pod
@@ -626,11 +812,12 @@ sequenceDiagram
 ## 待解决问题
 
 - 默认 Pod 网络中（OVN-Kubernetes CNI 插件实现）：
-  - 跨节点间 Pod 与 Pod 通信流量路径分析？
   - 如何确认 Pod 上的网口与 br-int 集成网桥的对应关系？
+  - 跨节点间 Pod 与 Pod 通信流量路径分析？
   - OpenFlow 流表中 Service 如何实现 Endpoint 的负载均衡？
   - internal 类型的 ovn-k8s-mp0 接口如何跨内核空间与用户空间的 OVS br-int 网桥？OVS 中的代码如何实现？
-- UDN 网络：
-  - **UDN 作为 Primary 网络 + 独立 Pod 管理网络** 的双路径配置模式图？
+- CUDN 网络：
+  - 分析 **CUDN 作为 Primary 网络 + 独立 Pod 管理网络** 的路径配置模式？
+  - 分析链路中 OVN 逻辑网络和 OVS br-int 集成网桥中 openflow 流规则的解读？
 - ovn-k8s-mpX 网口的功能？
 - OVS 中的 system/internal/patch 类型功能与内核的关系？
