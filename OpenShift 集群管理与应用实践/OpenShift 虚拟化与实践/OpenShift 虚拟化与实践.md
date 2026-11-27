@@ -791,6 +791,11 @@ sequenceDiagram
 
 ## 参考文档
 
+- **KVM & virtio**
+  - [Introduction to VirtIO technology development and DPU SmartNIC Offload](https://asterfusion.com/blog20230601-en-dpu-virtio/?srsltid=AYCX9vJ9DMY_PdFAMeRaVjk3ef-LfVnN5PtD5pVn-PeWRi2qaLtvehmM)
+  - **推荐阅读** 👉 [Deep dive into Virtio-networking and vhost-net | Red Hat Blog](https://www.redhat.com/en/blog/deep-dive-virtio-networking-and-vhost-net)
+  - **推荐阅读** 👉 [Introduction to VirtIO | Oracle Linux Blog](https://blogs.oracle.com/linux/introduction-to-virtio)
+  - **推荐阅读** 👉 [Introduction to VirtIO, Part 2: Vhost | Oracle Linux Blog](https://blogs.oracle.com/linux/introduction-to-virtio-part-2-vhost)
 - **KubeVirt**
   - [Understanding OpenShift Virtualization (KubeVirt) Key Concepts & Best Practices](https://ivolve.io/blog/openshift-virtualization-guide/)
   - **推荐阅读** 👉 [Spawn a Virtual Machine in Kubernetes with kubevirt: A Deep Dive (2023)](https://arthurchiao.art/blog/kubevirt-create-vm/)
@@ -799,11 +804,13 @@ sequenceDiagram
   - [**KubeVirt | GitHub**](https://github.com/kubevirt/kubevirt)
   - [**hyperconverged-cluster-operator | GitHub**](https://github.com/kubevirt/hyperconverged-cluster-operator)
   - [Creating VirtualMachines by using virtctl | KubeVirt user guide](https://kubevirt.io/user-guide/user_workloads/creating_vms/)
+- **ODF**
+  - [11.4.2. OpenShift Data Foundation 中的动态置备 | Red Hat Docs](https://docs.redhat.com/zh-cn/documentation/red_hat_openshift_data_foundation/4.11/html/deploying_and_managing_openshift_data_foundation_using_google_cloud/dynamic-provisioning-in-openshift-data-foundation_rhodf)
 - **OpenShift 虚拟化**
   - [9.9. Manage virtual machine instances | Red Hat Docs](https://docs.redhat.com/en/documentation/openshift_container_platform/4.18/html-single/virtualization/virtual-machines#virt-manage-vmis)
   - [OpenShift Virtualization - Example Architectures](https://access.redhat.com/articles/7067871)
 - **MTV & OADP**
-  - [Chapter 1. About the Migration Toolkit for Virtualization | Red Hat Docs](https://docs.redhat.com/en/documentation/migration_toolkit_for_virtualization/2.0/html/installing_and_using_the_migration_toolkit_for_virtualization/about-mtv_mtv)
+  - [**Chapter 1. About the Migration Toolkit for Virtualization | Red Hat Docs**](https://docs.redhat.com/en/documentation/migration_toolkit_for_virtualization/2.0/html/installing_and_using_the_migration_toolkit_for_virtualization/about-mtv_mtv)
   - [KOPIA](https://kopia.io/)
   - [velero | GitHub](https://github.com/velero-io/velero)
   - [VELERO](https://velero.io/)
