@@ -2,10 +2,22 @@
 
 ## 文档说明
 
-- 本文档作为企业内部自建 Agentic RAG 知识库问答查询系统的实施参考。
-- *Agentic RAG 知识库：理论背景* 这部分介绍与分析了 RAG 项目中涉及的基本概念、逻辑架构和项目框架等。
-- *Agentic RAG 知识库：部署测试* 这部分按部就班地指导 RAG 项目如何落地实施、测试评估等。
-- 因此，如果想直接进行落地实施可直接从 *Agentic RAG 知识库：部署测试* 开始。
+- 项目目标：本文档作为 *企业内部自建 Agentic RAG 知识库问答查询系统* 的实施参考。
+- 项目背景：本项目原定使用 Dify 完成 RAG 应用的构建，但在前期调研和实施过程中发现，Dify 集成的文档分块插件无法更加细粒度地处理复杂地文件格式，并且 Dify 内置 Milvus 数据库不能进行自定义 collection 的设置，对于用户使用灵活度上存在较大限制。
+- 项目技术栈：
+
+  | 组件 | 作用 |
+  | :--- | :--- |
+  | **LlamaIndex** | 文档 → 节点 → 向量 → 检索的一整套抽象 |
+  | **Milvus** | 向量数据库，本项目用它同时存储稠密向量和 BM25 稀疏向量 |
+  | **SiliconFlow / Qwen3 /DeepSeek** | 线上模型服务，负责嵌入 / 生成 / 重排 / 分类 |
+  | **Docling** | 结构感知的 PDF/DOCX/PPTX/HTML 解析器（识别标题、表格） |
+  | **FastAPI + uvicorn** | HTTP API 服务器 |
+  | **Streamlit** | Web UI |
+  | **RAGAS** | 答案质量评估（忠实度、答案相关性、上下文利用率） |
+  | **SQLite3** | 记录查询日志、反馈、索引任务事件 |
+
+- 支持的文件类型：`.pdf`, `.docx`, `.doc`, `.md`, `.markdown`, `.txt`, `.rst`, `.json`, `.csv`, `.html`, `.htm`,`.xlsx`, `.xls`, `.pptx`, `.ppt` 等
 
 ## 文档目录
 
@@ -17,19 +29,16 @@
     - [1.2 运行环境](#12-运行环境)
     - [1.3 部署材料](#13-部署材料)
     - [1.4 账号准备](#14-账号准备)
-  - [🥳 2. Agentic RAG 知识库：理论背景](#-2-agentic-rag-知识库理论背景)
-    - [🪄 2.1 RAG 知识库逻辑框架](#-21-rag-知识库逻辑框架)
-    - [🎉 2.2 RAG 应用结构解析](#-22-rag-应用结构解析)
-    - [🧩 2.3 RAG 应用分块策略说明](#-23-rag-应用分块策略说明)
+  - [🥳 2. Agentic RAG 知识库：应用逻辑框架](#-2-agentic-rag-知识库应用逻辑框架)
   - [ 3. Rocky Linux 9.8 安装部署](#-3-rocky-linux-98-安装部署)
-  - [💾 4. Agentic RAG 向量数据库：部署测试](#-4-agentic-rag-向量数据库部署测试)
+  - [💾 4. Agentic RAG 向量数据库：Milvus 部署连接](#-4-agentic-rag-向量数据库milvus-部署连接)
     - [ 4.1 Docker Compose 容器编排工具实施](#-41-docker-compose-容器编排工具实施)
     - [ 4.2 Milvus 向量数据库多容器部署实践](#-42-milvus-向量数据库多容器部署实践)
       - [4.2.1 Standalone 模式：Docker 单容器运行（可选步骤，此处不执行）](#421-standalone-模式docker-单容器运行可选步骤此处不执行)
       - [4.2.2 多容器模式：Docker Compose 运行（本项目中实施）](#422-多容器模式docker-compose-运行本项目中实施)
-      - [🎨 4.2.3 使用 zilliz/attu 客户端连接 Milvus 向量数据库](#-423-使用-zillizattu-客户端连接-milvus-向量数据库)
+      - [🎨 4.2.3 使用 zilliz/attu 客户端连接数据库](#-423-使用-zillizattu-客户端连接数据库)
     - [4.3 停止 Milvus 向量数据库](#43-停止-milvus-向量数据库)
-  - [ 5. Agentic RAG 应用部署：从头构建](#-5-agentic-rag-应用部署从头构建)
+  - [ 5. Agentic RAG 应用部署：源代码运行](#-5-agentic-rag-应用部署源代码运行)
     - [ 5.1 Python 开发环境与依赖包设置](#-51-python-开发环境与依赖包设置)
     - [5.2 初始化 Milvus Collections](#52-初始化-milvus-collections)
     - [5.3 编辑 RAG 应用的 .env 环境文件](#53-编辑-rag-应用的-env-环境文件)
@@ -39,16 +48,16 @@
       - [5.4.2 rapidocr\_onnxruntime 自带的 OCR 模型](#542-rapidocr_onnxruntime-自带的-ocr-模型)
       - [5.4.3 Docling 各模型的功能](#543-docling-各模型的功能)
       - [5.5.4 能不能省 Docling 各模型占用的 500M 空间？](#554-能不能省-docling-各模型占用的-500m-空间)
-    - [📥 5.5 文件入库 \& 索引创建](#-55-文件入库--索引创建)
+    - [🔥 5.5 文件加载 \& 索引创建](#-55-文件加载--索引创建)
       - [5.5.1 具体操作步骤](#551-具体操作步骤)
       - [5.5.2 索引创建常见故障](#552-索引创建常见故障)
-    - [🔎 5.6 RAG 知识库检索：在线检索测试](#-56-rag-知识库检索在线检索测试)
+    - [🔎 5.6 RAG 知识库检索：在线检索验证](#-56-rag-知识库检索在线检索验证)
       - [5.6.1 在线检索方式 1️⃣：命令行调试 rerank 与 prompt](#561-在线检索方式-1️⃣命令行调试-rerank-与-prompt)
       - [5.6.2 在线检索方式 2️⃣：Web 页面流式输出](#562-在线检索方式-2️⃣web-页面流式输出)
   - [ 6. Agentic RAG 应用调试：SQLite3 数据库中获取日志数据（仅用于调试与排错）](#-6-agentic-rag-应用调试sqlite3-数据库中获取日志数据仅用于调试与排错)
   - [📜 7. 附录](#-7-附录)
-    - [7.1 本项目 RAG 应用交付前优化](#71-本项目-rag-应用交付前优化)
-    - [7.2 OCR 快速判断 PDF 文件页面类型](#72-ocr-快速判断-pdf-文件页面类型)
+    - [✔️ 7.1 本项目 RAG 应用交付前优化](#️-71-本项目-rag-应用交付前优化)
+    - [📸 7.2 OCR 快速判断 PDF 文件页面类型](#-72-ocr-快速判断-pdf-文件页面类型)
     - [📈 7.3 RAG 效果评估](#-73-rag-效果评估)
       - [7.3.1 检索环节评估](#731-检索环节评估)
       - [7.3.2 生成环节评估](#732-生成环节评估)
@@ -58,26 +67,26 @@
 
 ### 1.1 主机节点
 
+> 注意：**<font color="orange">以上表格中的参数请根据实际场景进行更改，以下部署测试过程中均使用表格中的参数进行。</font>**
+
 | 主机名 | 系统角色 | 操作系统 | CPU 数量 | 内存容量 | 存储规划 | IPv4 | Docker | Docker Compose |
 | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- |
-| agentic-rag.lab.example.com | **RAG** | Rocky Linux 9.8 | **≥24** | **≥32G** | 250GB 根磁盘 | 192.168.110.X | 29.10.0 | v5.8.0 |
-| db-vector.lab.example.com | **Milvus** | Rocky Linux 9.8 | **≥16** | **≥32G** | 250GB 根磁盘 | 192.168.110.Y | 29.10.0 | v5.8.0 |
+| agentic-rag.lab.example.com | **RAG 应用** | Rocky Linux 9.8 | **≥24** | **≥32G** | 250GB 根磁盘 | 192.168.110.X | 29.10.0 | v5.8.0 |
+| db-vector.lab.example.com | **Milvus 向量数据库** | Rocky Linux 9.8 | **≥16** | **≥32G** | 250GB 根磁盘 | 192.168.110.Y | 29.10.0 | v5.8.0 |
 
 ### 1.2 运行环境
 
-- 笔者采用虚拟机进行开发测试，建议在真实场景中使用 **裸金属物理机** 部署，当然，使用虚拟机也可部署。
-- 本文档的主机运行在 lab.example.com 域中，在实际实施过程中请更换为真实的域名。
+- 笔者采用虚拟机进行开发、测试与部署，建议在真实场景中使用 **裸金属物理机** 部署，当然，使用虚拟机也可部署。
+- 本文档的主机运行在 *lab.example.com* 域中，在实际实施过程中请更换为真实的域名。
 - agentic-rag 节点运行 RAG 应用，属于 **计算密集型业务**。此应用在处理图形化和扫描件的 PDF 文件时，将调用本地离线的 onnx 格式 **RapidOCR 模型**，此模型会消耗大量计算资源。在纯 CPU 场景中，当上传文件创建索引的过程中会观察到 CPU 负载持续升高，这是一种正常现象。因此，根据表格中的最小建议可增加此节点的 CPU 数量和内存容量。
 
   ![rag-index-load-average](images/rag-index-load-average.png)
 
 - db-vector 节点上运行的 Milvus 向量数据库至少需要 **8G** 可用内存才能运行，低于此内存 milvus 容器启动失败！
-- **<font color="orange">以上表格中的参数请根据实际场景进行更改，以下部署测试过程中均使用表格中的参数进行。</font>**
-- 各个节点上均设置具有管理员权限的名为 **`runner` 的用户**（装机时已创建），此用户可进行 sudo 提权，作为 RAG 应用的运行用户。
+- 各个节点上均设置具有管理员权限的名为 **`runner` 的用户**（装机时已创建），此用户可 sudo 提权，作为 RAG 应用的运行用户。
 
 ### 1.3 部署材料
 
-- 标题：【上海奥可宜】Agentic RAG 项目交付验证
 - 链接: https://pan.baidu.com/s/1fGwHF7qXbHmGY8mfUQhSIA
 - 提取码: rrie
 - 有效期：20261126-20271125（1年）
@@ -120,24 +129,16 @@ API request failed: 429 Client Error: Too Many Requests for url: https://api.sil
 ...
 ```
 
-可尝试的解决方法：更换具有更大 RPM/TPM 的生成模型
+笔者在调整为以上模型后暂未出现 API 报错问题。若出现 API 请求限流，可尝试的解决方法：
 
-## 🥳 2. Agentic RAG 知识库：理论背景
+1️⃣ 更换具有更大 RPM/TPM 的生成模型<br>
+2️⃣ 避开流量高峰时段
 
-以下内容仅对 RAG 基础做出解释说明，以及本项目中涉及的框架重点，无实际操作部分！
+## 🥳 2. Agentic RAG 知识库：应用逻辑框架
 
-### 🪄 2.1 RAG 知识库逻辑框架
+以下内容仅对 RAG 应用做出解释说明，以及本项目中涉及的框架重点，无实际操作部分！
 
-本项目采用 RAG 在线查询 **混合检索分离** 的方式：
-
-- [x] 1️⃣ 构建索引阶段：文档入库 → 分块 → 向量化 + metadata
-- [x] 2️⃣ 在线查询 **混合检索** 阶段：用户查询 → 稠密 + 稀疏混合检索 → Rerank → 截断 → Prompt 组装 → 生成 → 引文溯源 / 合规校验
-
-![rag-hybrid-retrieval-separation-query-arch](images/rag-hybrid-retrieval-separation-query-arch.png)
-
-### 🎉 2.2 RAG 应用结构解析
-
-### 🧩 2.3 RAG 应用分块策略说明
+**RAG 应用分块策略**：
 
 | 分块策略 | 策略描述 | 优点 | 缺点 | 适用场景 |
 | ----- | ----- | ----- | ----- | ----- |
@@ -147,11 +148,81 @@ API request failed: 429 Client Error: Too Many Requests for url: https://api.sil
 | 结构分块 | 按照特定的文档结构分块。例如 Markdown 按照标题层级分块；HTML 按照标签层级分块；PDF 按照页或章节分块；代码按照函数、类或包分块。 | 当文档有清晰的结构时，这种结构本身就是天然的语义边界，这种情况下结构分块是最靠谱的。 | 依赖文档有清晰的结构。 | 有特定结构的文档，例如金融或法律等有清晰章节的文档、代码、Makedown、HTML 等。 |
 | 父子分块 | 无论是哪种分块策略，都会遇到一个矛盾：小块检索精准但上下文缺失，大块上下文完整但检索不准。父子分块的解题思路是先把文档分成小块，再把小块关联到它的父级段落（大块）。检索时先命中小块，再把对应的父级段落一起放入 Prompt。 | 结合了小块检索精准和大块上下文完整的优势。 | 增加索引内存和多一次关联查询。 | 长文和深度内容。 |
 
+本项目采用 RAG 在线查询 **混合检索分离** 的方式：
+
+- [x] 1️⃣ 构建索引阶段：文档加载 → 分块 → 向量化 + 元数据附加 → 入库
+  
+  ```plaintext
+  文档加载（Load）     → 从文件系统读取 PDF/TXT/MD 到内存
+      │
+      ▼
+  分块（Chunk）        → SentenceSplitter / NodeParser 切分（本项目中采用 LlamaIndex 进行切分）
+      │
+      ▼
+  向量化（Embed）      → Qwen3-Embedding-8B 生成 dense/sparse 向量
+      │
+      ▼
+  元数据附加（Metadata）→ doc_name, page_number, file_type 等
+      │
+      ▼
+  入库（Insert）       → 此时真正写入 Milvus
+  ```
+
+- [x] 2️⃣ 在线查询 **混合检索** 阶段：
+
+  ```plaintext
+  用户查询
+      │
+      ▼
+  ┌─────────────┐
+  │ Agent 分类   │ ──→ 确定 target_collections
+  │ (可选)       │
+  └─────────────┘
+      │
+      ▼
+  查询嵌入 ──→ dense_vector (4096d) + sparse_vector (BM25)
+      │
+      ▼
+  ┌─────────────────┐
+  │ 稠密检索 (ANN)   │ ──┐
+  │ COSINE / HNSW   │   ├──→ RRF 融合 ──→ Top-K (如 10)
+  │ limit=K×2       │   │     k=60
+  └─────────────────┘   │
+  ┌─────────────────┐   │
+  │ 稀疏检索 (BM25)  │ ──┘
+  │ limit=K×2       │
+  └─────────────────┘
+      │
+      ▼
+  Rerank (Cross-Encoder / LLM 打分)
+      │
+      ▼
+  Top-N 选择 (如 N=3)
+      │
+      ▼
+  Prompt 组装 ──→ RAG_TEMPLATE + context (Top-N 返回) + query (用户的提问)
+      │
+      ▼
+  LLM 生成答案
+      │
+      ▼
+  引文溯源 ──→ 标注来源文档/页码
+      │
+      ▼
+  评估 / 合规校验 ──→ Faithfulness / Relevance 打分
+  ```
+
+  以上过程可参考下图获得更加精确的说明：
+
+  ![rag-hybrid-retrieval-separation-query-arch](images/rag-hybrid-retrieval-separation-query-arch.png)
+
+> 说明：本项目中的 Top-K 和 Top-N 的值在 RAG 应用源代码的 **config/settings.yaml** 文件中设置。
+
 ## <img src="images/emoji/rocky.png" style="width:2%"> 3. Rocky Linux 9.8 安装部署
 
-此 RAG 知识库系统部署运行于 Rocky Linux 9.8 操作系统上，因此请预先参考《Rocky Linux 9.8 安装部署交付》文档，根据 `1. 部署环境说明与版本` 的要求安装系统节点用于后续操作。
+此 RAG 应用部署运行于 Rocky Linux 9.8 操作系统上，因此请预先参考《Rocky Linux 9.8 安装部署交付》文档，根据 “1. 部署材料 & 版本说明” 的要求安装系统节点用于后续操作。
 
-## 💾 4. Agentic RAG 向量数据库：部署测试
+## 💾 4. Agentic RAG 向量数据库：Milvus 部署连接
 
 ### <img src="images/emoji/docker-compose.png" style="width:2%"> 4.1 Docker Compose 容器编排工具实施
 
@@ -193,7 +264,7 @@ db-vector 节点上执行以上相同的操作并确认版本信息。
 
 ### <img src="images/emoji/milvus.png" style="width:8%"> 4.2 Milvus 向量数据库多容器部署实践
 
-Milvus 向量数据库具有两种部署模式：Standalone 模式、多容器模式。本次项目中采用 **多容器模式** 部署；Standalone 模式仅供参考，此处不使用。
+Milvus 向量数据库具有两种部署模式：**Standalone 模式**、**多容器模式**。本次项目中采用 **多容器模式** 部署；Standalone 模式仅供参考，此处不使用。
 
 #### 4.2.1 Standalone 模式：Docker 单容器运行（可选步骤，此处不执行）
 
@@ -240,13 +311,13 @@ db-vector 节点上执行以下步骤完成部署：
 
 ```bash
 [root@db-vector ~]# mkdir /opt/images
-# 创建用于存储 Milvus 向量数据库的各个容器镜像
+# 创建目录用于存储 Milvus 向量数据库的各个容器镜像
 
 [root@db-vector ~]# mkdir -p /opt/milvus/volumes
 # 创建 Milvus 数据库挂载目录
 [root@db-vector ~]# chmod -R 0777 /opt/milvus/volumes
 [root@db-vector ~]# vim /opt/milvus/milvus-standalone-docker-compose.yml
-# 编辑 Milvus 的 docker-compose 文件
+# 编辑 Milvus 的 docker-compose 定义文件
 ```
 
 ```yaml
@@ -346,7 +417,7 @@ Loaded image: minio/minio:RELEASE.2024-12-18T13-15-44Z
 # 加载容器镜像至 docker 缓存中
 
 [root@db-vector images]# docker images    # 验证容器镜像已加载
-                                                                                                   i Info →   U  In Use
+...
 IMAGE                                      ID             DISK USAGE   CONTENT SIZE   EXTRA
 milvusdb/milvus:v2.6.16                    56bbd1c44849       1.85GB          918MB
 minio/minio:RELEASE.2024-12-18T13-15-44Z   cd8de3bc8037        360MB          179MB
@@ -375,16 +446,18 @@ milvus-minio-0      Up 15 minutes (healthy)  0.0.0.0:9000-9001->9000-9001/tcp, [
 # 查看 Milvus 数据库各组件容器运行状态
 ```
 
-#### 🎨 4.2.3 使用 zilliz/attu 客户端连接 Milvus 向量数据库
+#### 🎨 4.2.3 使用 zilliz/attu 客户端连接数据库
 
 db-vector 节点上运行 attu 容器用以连接向量数据库：
 
 ```bash
-[root@db-vector milvus]# export MILVUS_HOST_IP=192.168.110.11    #‼️务必修改为自身环境中的 IP 地址，此处仅作示范‼️
-# 注意：此处将数据库与 attu 容器部署在同一节点，因此 MILVUS_HOST_IP 为 192.168.110.11。
+[root@db-vector milvus]# export MILVUS_HOST_IP=192.168.110.11    <-- 务必修改
+#‼️务必修改为实际环境中的 IP 地址，此处仅作示范‼️
+# 注意：此处将数据库与 attu 容器部署在同一节点，也可以部署在不同节点上。
+
 [root@db-vector milvus]# docker run -d --name attu0 -p 8000:3000 -e MILVUS_URL=http://${MILVUS_HOST_IP}:19530 zilliz/attu:v2.6
 f68dadb2aa337a76a08f93fc3d933a3e7eb3229e5e39fd0ef9025f47eed56263
-# 指定 Milvus 向量数据库所在节点的 IPv4 地址启动容器
+# 启动 attu 容器
 [root@db-vector milvus]# docker ps --format='table {{.Names}}\t{{.Status}}\t{{.Ports}}' | grep attu0
 attu0                 Up 14 seconds            0.0.0.0:8000->3000/tcp, [::]:8000->3000/tc
 # 查看 attu 容器状态
@@ -409,12 +482,12 @@ OK
 [root@db-vector ~]# docker compose -f /opt/milvus/milvus-standalone-docker-compose.yml stop
 ```
 
-## <img src="images/emoji/langchain.png" style="width:3%"> 5. Agentic RAG 应用部署：从头构建
+## <img src="images/emoji/langchain.png" style="width:3%"> 5. Agentic RAG 应用部署：源代码运行
 
-从百度网盘下载 **agentic-mixed-rag.zip** 应用压缩包后，将其上传存放于 agentic-rag 节点的 runner 用户家目录中。
+从百度网盘下载 **agentic-mixed-rag.tgz** 应用压缩包后，将其上传存放于 agentic-rag 节点的 runner 用户家目录中。
 
 ```bash
-[runner@agentic-rag ~]$ unzip agentic-mixed-rag.zip
+[runner@agentic-rag ~]$ tar -zxf agentic-mixed-rag.tgz
 # 解压应用压缩包并切换至应用目录中
 ```
 
@@ -427,6 +500,7 @@ OK
 # 拉取 uv 安装脚本（笔者的阿里云 OSS）
 [runner@agentic-rag ~]$ chmod +x uv_install.sh
 # 设置脚本可执行权限
+
 [runner@agentic-rag ~]$ ./uv_install.sh
 downloading uv 0.12.7 x86_64-unknown-linux-gnu
 installing to /home/runner/.local/bin
@@ -434,6 +508,7 @@ installing to /home/runner/.local/bin
   uvx
 everything's installed!
 # 运行安装 uv 运行环境
+
 [runner@agentic-rag ~]$ uv python install 3.12.3
 Installed Python 3.12.3 in 1m 18s
  + cpython-3.12.3-linux-x86_64-gnu (python3.12)
@@ -443,7 +518,7 @@ Installed Python 3.12.3 in 1m 18s
 # 当前使用的 Python 版本
 ```
 
-2️⃣ 安装应用依赖 python 模块：
+2️⃣ 安装 RAG 应用依赖的 python 模块：
 
 ```bash
 [runner@agentic-rag ~]$ cd agentic-mixed-rag/
@@ -485,7 +560,7 @@ Installed 241 packages in 1.74s
 
 ![siliconflow-model-square](images/siliconflow-model-square.png)
 
-💥 如上图所示，硅基流动模型广场中对 Qwen3 模型的说明，嵌入模型与重排序模型的向量维度需要保持一致。因此，如果更改 **`config/settings.yaml`** 应用配置文件中的 **`model_embedding`**、**`model_rerank`** 参数后，一定要修改 **`dense_dim`** 向量维度参数！
+💥 如上图所示，硅基流动模型广场中对 Qwen3 模型的说明，**<font color="red">嵌入模型与重排序模型的向量维度需要保持一致</font>**。因此，如果更改 **`config/settings.yaml`** 应用配置文件中的 **`api.model_embedding`**、**`api.model_rerank`** 参数后，一定要修改 **`dense_dim`** 向量维度参数！
 
 > 说明：当前项目中无需改动此配置文件，保持默认使用即可！
 
@@ -534,7 +609,7 @@ milvus:
 ```
 
 ```bash
-(.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python main.py init
+(.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python main.py init    # 初始化 collection
 Initializing Milvus collections...
 /home/runner/agentic-mixed-rag/src/ingestion/index_manager.py:187: PyMilvusDeprecationWarning: `connections.has_connection` is an ORM-style PyMilvus API and will be removed in PyMilvus 3.1. Use `MilvusClient` instead.
   if not connections.has_connection("default"):
@@ -552,13 +627,13 @@ Done.
 # 忽略输出返回中的 Warning，这是模块或函数将 deprecated 的信息，与执行过程无关！
 ```
 
-验证初始化的 collection 的两种方式（任选一种即可）：
+验证初始化 collection 的两种方式（任选一种即可）：
 
-1️⃣ 方式1：在 **3.3.3** 的浏览器中检索已初始化的 collection
+1️⃣ 方式1：在浏览器中查看已初始化的 collection
 
 ![attu-connect-milvus-3](images/attu-connect-milvus-3.png)
 
-2️⃣ 方式2：采用 pymilvus 模块连接验证
+2️⃣ 方式2：采用 **pymilvus 模块** 连接验证
 
 ```bash
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ ipython
@@ -602,12 +677,11 @@ RAG_API_PORT=8010
 
 ### <img src="images/emoji/duck.png"  style="width:2%"> 5.4 Docling 组件准备
 
-💥 注意：**5.4 Docling 组件准备** 此部分无需从 HuggingFace 模型仓库下载准备，可从百度网盘下载 **huggingface.tgz** 压缩包，将其上传至 agentic-mixed-rag 节点的 runner 用户家目录中（/home/runner/），命令操作仅以下内容：
+💥 注意：**5.4 Docling 组件准备** 此部分无需从 HuggingFace 模型仓库下载准备，可从百度网盘下载 **huggingface.tgz** 压缩包，将其上传至 agentic-mixed-rag 节点的 runner 用户家目录 /home/runner/ 中，命令操作仅以下内容：
 
 ```bash
-[runner@agentic-rag ~]$ mv huggingface.tgz ~/.cache
+[runner@agentic-rag ~]$ tar -zxf huggingface.tgz -C ~/.cache
 [runner@agentic-rag ~]$ cd ~/.cache
-[runner@agentic-rag .cache]$ unzip huggingface.tgz
 [runner@agentic-rag .cache]$ ls huggingface/
 hub  modules  stored_tokens  token  xet
 ```
@@ -634,7 +708,7 @@ hub  modules  stored_tokens  token  xet
 ```bash
 [runner@agentic-rag agentic-mixed-rag]$ source .rag-runtime/bin/activate
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ uv pip install "docling>=1.0.0"
-# 已在 3.4.1 小节中安装完毕；若未安装成功，使用此命令安装。
+# 若未安装成功，使用此命令安装。
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ docling-tools models download layout tableformer
 # 推荐用法：拉取所需模型
 ```
@@ -654,7 +728,7 @@ models--docling-project--docling-models                 models--Qwen--Qwen3-8B
 models--docling-project--DocumentFigureClassifier-v2.5  version.txt
 ```
 
-> 提示：国内连接网络经常超时而导致下载失败，因此可从前文百度网盘中下载。
+> 提示：国内连接网络经常超时而导致下载失败，因此这些模型已包含在 huggingface.tgz 压缩包中。
 
 指定缓存位置可以设置 HF_HOME 或 HF_HUB_CACHE；离线运行时设 HF_HUB_OFFLINE=1。
 
@@ -664,9 +738,9 @@ RapidOCR 的检测/方向分类/识别三个 ONNX 模型是直接打包在 wheel
 
 ```bash
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ uv pip install "onnxruntime>=1.16.0"
-# ONNX 运行时后端
+# 安装 ONNX 运行时后端用于运行 onnx 格式的模型
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ uv pip install "rapidocr_onnxruntime>=1.4.0"
-# OCR 本体，模型跟随一起装
+# OCR 本体，模型跟随一起装，由 onnxruntime 后端运行。
 ```
 
 装完模型文件位于 site-packages/rapidocr_onnxruntime/models/（det/cls/rec 三个 .onnx），Docling 探测到 rapidocr_onnxruntime 可 import 就会启用它，全程离线可用。**<font style="color:red">GPU 加速可换成 onnxruntime-gpu</font>**。
@@ -724,17 +798,17 @@ RapidOCR 只负责第三步 "字变文本"，替代不了前两步。
 
 建议保留现状。三层加起来约 500M，对比它们提供的能力（结构感知 + 表格结构 + OCR）非常有效。
 
-### 📥 5.5 文件入库 & 索引创建
+### 🔥 5.5 文件加载 & 索引创建
 
-> 重要：RAG 应用 Web 页面中也预留了从 Web 端启用或禁用文件入库的方式，普但此方式需要管理员用户启用！**普通用户在 Web 页面中只进行检索查询。**
+> 重要：RAG 应用 Web 页面中也预留了从 Web 端启用或禁用文件加载的方式，但此方式需要管理员用户启用！**普通用户在 Web 页面中只进行检索查询。**
 
-RAG 应用目录 agentic-mixed-rag 中已预三个目录：
+RAG 应用目录 agentic-mixed-rag 中已预创建三个目录：
 
 | 目录名称 | Milvus 中对应的 collection | 功能分类 |
 | ----- | ----- | ----- |
-| 技术文档 | documents | 官方文档、实施与维护手册、常规技术文章 |
-| 项目案例 | projects | 项目的实施落地、后期维护等的手册与文档 |
-| 常见疑难 | questions | 日常与项目中发现的或用户告知的故障排除文档 |
+| **技术文档** | documents | 官方文档、实施与维护手册、常规技术文章 |
+| **项目案例** | projects | 项目的实施落地、后期维护等的手册与文档 |
+| **常见疑难** | questions | 日常与项目中发现的或用户告知的故障排除文档 |
 
 #### 5.5.1 具体操作步骤
 
@@ -742,24 +816,31 @@ RAG 应用目录 agentic-mixed-rag 中已预三个目录：
 
 ![file-upload-1](images/file-upload-1.png)
 
-2️⃣ python 命令行上传文件至向量数据库，同时创建索引：
+2️⃣ python 命令行加载文件、创建索引与插入数据库：
 
-**此步骤将消耗较多的 CPU 资源（如 “1.2 运行环境” 描述），同时会根据上传文件的数量决定整个索引时间的长度。** 主要耗时的原因集中在以下两个方面：
+**此步骤将消耗较多的 CPU 资源（如 “1.2 运行环境” 描述），同时会根据上传文件的数量决定整个索引时间的长度。笔者大量测试 PDF 格式文件，其他格式如 doc、docx、html、md 格式等也可自行加载索引。**
 
-- [x] PDF 文件中是否包含 OCR 图像页面，是否加载 RapidOCR 模型权重（主要耗时）
-- [x] Embedding 过程中 LlamaIndex 将向量插入 collection 的节点（次要耗时）
+主要耗时的原因集中在以下两个方面：
 
-> 附注：笔者已测试将 *纯文字（包括中英文混排）PDF 文件*、*纯扫描 PDF 文件*、*文字混合扫描页面的 PDF 文件* 上传创建索引测试，共计 **超过 3000 页**，总耗时在 **4 小时 30 分钟左右**，其中单个文件 1600 多页耗时 2 小时左右。以上测试数据仅供参考。
+- [x] 主要耗时：PDF 文件中是否包含 OCR 图像页面，是否加载 RapidOCR 模型权重。
+- [x] 次要耗时：Embedding 过程中 LlamaIndex 将向量插入 collection 的节点。
+
+笔者已测试将 *纯文字（包括中英文混排）PDF 文件*、*纯扫描 PDF 文件*、*文字混合扫描页面的 PDF 文件* 上传创建索引测试，共计 **<font color="red">超过 4500 页</font>**，总耗时在 **4 小时 30 分钟左右**，其中单个文件 1600 多页耗时 2 小时左右，以上测试数据仅供参考。
+
+python 命令行使用方法：
 
 ```bash
-### python 命令行使用方法 ###
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python main.py index --dir . --collection documents --batch-size 3
 # --dir 选项：指定从当前应用目录中上传
 # --collection 选项：指定上传文档对应的 collection（参考上述表格）
 # --batch-size 选项：默认配置为 5 个文档作为一个批次，可自定义一批次上传文档的数量。
-#                   如果在目录中超过 5 个文档，比如技术文档目录中有 9 个文档，那么第一批次上传 5 个文档，第二批次上传 4 个文档，直至全部上传为止。
+#                   如果在目录中超过 5 个文档，比如技术文档目录中有 9 个文档，那么第一批次上传 5 个文档，
+#                   第二批次上传 4 个文档，直至全部上传为止。
+```
 
-### 示例上传过程 ###
+文件加载、创建索引、入库过程示例：
+
+```bash
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python main.py index --dir . --collection documents
 ...
 Initialized Milvus collection: documents (技术文档) with BM25 sparse
@@ -823,7 +904,7 @@ Inserted batch 1416: 1 nodes
 [13:12:22] 开始 2026-11-23 09:46:27 → 结束 2026-11-23 13:12:22，总耗时 12355.45s（加载 9580.97s + 索引 2774.49s） | 成功 6，失败 0
 ```
 
-文档上传结束，索引成功或失败均会在最后给出每个文档的统计信息，以及总消耗时间。上传完成的文件将被归档至当前目录的 **./archives/** 的对应目录中。RapidOCR 模型的权重在一次索引过程中只需加载一次，因此，即使上传 6 个文件也依然只加载一次权重。
+文件加载，索引成功或失败均会在最后给出每个文档的统计信息，以及总消耗时间。索引完成的文件将被归档至当前目录的 **./archives/** 的对应目录中，此目录可查看历史归档的文件。**RapidOCR 模型的权重在一次索引过程中只需加载一次，因此，即使上传 6 个文件也依然只加载一次权重。**
 
 #### 5.5.2 索引创建常见故障
 
@@ -838,17 +919,19 @@ Split into 1432 nodes (pre_chunked=1415, raw=0)
 ...
 ```
 
-### 🔎 5.6 RAG 知识库检索：在线检索测试
+### 🔎 5.6 RAG 知识库检索：在线检索验证
 
 #### 5.6.1 在线检索方式 1️⃣：命令行调试 rerank 与 prompt
 
+python 命令行使用方法：
+
 ```bash
-### python 命令行使用方法 ###
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python scripts/debug_query.py "询问的问题" --collections <查询的collection>
 ```
 
+命令行检索示例：
+
 ```bash
-### 检索示例 ###
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python scripts/debug_query.py "ELF 文件是什么？" --collections documents
 ====================================================================================================
 QUERY: ELF 文件是什么？
@@ -1090,11 +1173,13 @@ ELF 文件由汇编器和连接编辑器生成，内容为二进制格式，包�
 response_len=335 chars  ends_with_period=True
 ```
 
-如上所示，直接从命令行查询检索问题，验证返回的 10 条 Top N 重排序文本。每条重排文本带有打分的分值、元数据信息和原生文本 chunk。
+如上所示，直接从命令行查询检索问题，验证返回的 10 条 Top-N 重排序文本。每条重排文本带有打分的分值、元数据信息和原生文本 chunk。
 
 #### 5.6.2 在线检索方式 2️⃣：Web 页面流式输出
 
-python 命令行直接检索查询无需启动 Web 服务，而通过 Web 页面检索时，必须启动如下 Web 服务：
+python 命令行直接检索查询无需启动 Web 服务，而通过 Web 页面检索时，**必须启动如下 Web 服务**：
+
+> 💥 注意：运行此命令的终端不能关闭，需保持运行。RAGAS 的检索评估进度在此终端返回。
 
 ```bash
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python main.py web --port 8881
@@ -1172,11 +1257,11 @@ API request failed: 429 Client Error: Too Many Requests for url: https://api.sil
 
 ## <img src="images/emoji/sqlite.png" style="width:2%"> 6. Agentic RAG 应用调试：SQLite3 数据库中获取日志数据（仅用于调试与排错）
 
-项目内会生成三个 SQLite3 日志库：
+RAG 应用运行过程中，本项目内会生成三个 SQLite3 日志库：
 
-- [x] **logs/index_log.db**（索引事件）
-- [x] **logs/queries.db**（查询记录+RAGAS）
-- [x] **logs/debug_queries.db**（调试记录，结构与 queries.db 相同）
+- [x] **logs/index_log.db**：索引事件
+- [x] **logs/queries.db**：查询记录+RAGAS
+- [x] **logs/debug_queries.db**：调试记录（结构与 queries.db 相同）
 
 **SQLite3 相关命令**：
 
@@ -1201,6 +1286,8 @@ sqlite> .quit
 ```
 
 **导出查询 CSV**：
+
+> 说明：此功能常用于后期维护和调试中，CSV 文件导出后可以表格形式查看。
 
 ```bash
 (.rag-runtime) [runner@agentic-rag agentic-mixed-rag]$ python scripts/export_queries.py --days 7 --output queries_export.csv
@@ -1291,7 +1378,7 @@ SELECT q.id, substr(q.query_text,1,50) AS query, q.ragas_faithfulness, f.comment
 
 ## 📜 7. 附录
 
-### 7.1 本项目 RAG 应用交付前优化
+### ✔️ 7.1 本项目 RAG 应用交付前优化
 
 - **优化1：在线检索生成时间严重超时**
   - 瓶颈1：RRF 融合结束后进行 rerank，如果融合后的条目越多，那么 rerank 花费较长时间（次要原因）。
@@ -1316,18 +1403,16 @@ SELECT q.id, substr(q.query_text,1,50) AS query, q.ragas_faithfulness, f.comment
 
 - **优化5：DOCX/PPTX/HTML 处理**
   - 多文件格式处理：.doc 格式文件多半不兼容 Docling，因此保留 python3-doc 模块处理。
-- **优化6：FastAPI 多端点支持（暂未测试）**
-  - 跨平台支持：兼容其他组件的 API 调用，需要 API Key 设置。
-- **优化7：CSS 改写美化 Web 页面**
+- **优化6：CSS 改写美化 Web 页面**
   - _theme.py 调整：新增 theme 程序调整前端 Streamlit 页面
-- **优化8：最终返回回答优化**
+- **优化7：最终返回回答优化**
   - 提高 top_n_rerank 数量
   - 提高塞进 prompt 的最大 token 数量
   - 提高生成模型的 token 数量
 
   > 注意：表格数据或跨多文件检索的结果可能需要更多的 chunk 才能准确的返回！
 
-### 7.2 OCR 快速判断 PDF 文件页面类型
+### 📸 7.2 OCR 快速判断 PDF 文件页面类型
 
 判断 PDF 是不是 "扫描件/需要 OCR"，本质上是 **判断它每页有没有可提取的文本层**。当前项目里已经有现成的依赖（docling / PyMuPDF），下面给两种方式，从最轻量到最贴近工程实践。
 
@@ -1368,11 +1453,11 @@ SELECT q.id, substr(q.query_text,1,50) AS query, q.ragas_faithfulness, f.comment
 
 | 指标 | 含义 |
 | ----- | ----- |
-| 召回率 Recall@K | 检索到的相关文档数 / 实际相关文档数 |
-| 平均倒排率 MRR | 相关文档的平均排名倒数 |
-| NDCG（归一化折损累积增益）| 综合考虑文档相关性与排序位置 |
-| Precision@K | 前 K 条结果中相关文档比例 |
-| Coverage / Diversity | 检索结果的主题多样性 |
+| **召回率 Recall@K** | 检索到的相关文档数 / 实际相关文档数 |
+| **平均倒排率 MRR** | 相关文档的平均排名倒数 |
+| **NDCG（归一化折损累积增益）**| 综合考虑文档相关性与排序位置 |
+| **Precision@K** | 前 K 条结果中相关文档比例 |
+| **Coverage / Diversity** | 检索结果的主题多样性 |
 
 ✅ 优秀的 RAG 模型在 Recall@K 和 MRR 上表现较高，同时保持检索结果的多样性。
 
@@ -1380,14 +1465,20 @@ SELECT q.id, substr(q.query_text,1,50) AS query, q.ragas_faithfulness, f.comment
 
 | 指标 | 含义 |
 | ----- | ----- |
-| Rouge-L / BLEU | 文本与参考答案的 n-gram 重叠度 |
-| BERTScore / Embedding Similarity | 基于语义向量的文本相似度 |
-| Factuality | 检查生成内容是否符合检索事实 |
-| Diversity | 语言自然度与生成多样性 |
-| Hallucination Rate | 模型幻觉（编造信息）的比例 |
+| **Rouge-L / BLEU** | 文本与参考答案的 n-gram 重叠度 |
+| **BERTScore / Embedding Similarity** | 基于语义向量的文本相似度 |
+| **Factuality** | 检查生成内容是否符合检索事实 |
+| **Diversity** | 语言自然度与生成多样性 |
+| **Hallucination Rate** | 模型幻觉（编造信息）的比例 |
 
 ## 📚 8. 参考链接
 
+- [Kimi Code](https://www.kimi.com/code?from=kfc_overview_topbar)
+- [LlamaIndex](https://www.llamaindex.ai/)
+- [LlamaIndex Framework](https://developers.llamaindex.ai/python/framework/)
+- [Introduction to RAG](https://developers.llamaindex.ai/python/framework/understanding/rag/)
+- [Docling Docs](https://docling-project.github.io/docling/)
+- [Milvus Docs](https://milvus.io/docs/zh)
 - [milvusdb/milvus | DockerHub](https://hub.docker.com/r/milvusdb/milvus)
 - [容器化部署 Milvus 向量数据库：从开发到生产环境的完整指南 | 博客园](https://www.cnblogs.com/ycfenxi/p/19926766)
 - [从0搭一套RAG系统，我踩的6个坑](https://mp.weixin.qq.com/s/AEtzeI-QrgHFjKWD1SZWGQ)
