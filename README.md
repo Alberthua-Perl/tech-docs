@@ -12,6 +12,7 @@
   - [ 2. AI Infra \& 大模型推理](#-2-ai-infra--大模型推理)
   - [🤖 3. AI 自动化流程（AIOps）](#-3-ai-自动化流程aiops)
     - [3.1 n8n 自动化工作流实战](#31-n8n-自动化工作流实战)
+    - [3.2 RAG \& Agent](#32-rag--agent)
   - [ 4. Linux 进阶之路](#-4-linux-进阶之路)
     - [4.1 命令行与工具](#41-命令行与工具)
     - [4.2 系统故障排除](#42-系统故障排除)
@@ -82,6 +83,10 @@
 - [实战2：n8n 工作流平台部署安装](https://github.com/Alberthua-Perl/tech-docs/blob/master/n8n%20%E8%87%AA%E5%8A%A8%E5%8C%96%E5%B7%A5%E4%BD%9C%E6%B5%81%E5%AE%9E%E6%88%98/%E5%AE%9E%E6%88%982%EF%BC%9An8n%20%E5%B7%A5%E4%BD%9C%E6%B5%81%E5%B9%B3%E5%8F%B0%E9%83%A8%E7%BD%B2%E5%AE%89%E8%A3%85/%E5%AE%9E%E6%88%982%EF%BC%9An8n%20%E5%B7%A5%E4%BD%9C%E6%B5%81%E5%B9%B3%E5%8F%B0%E9%83%A8%E7%BD%B2%E5%AE%89%E8%A3%85.md)
 - [实战3：n8n 客户邮件自动收发与飞书通知响应](https://github.com/Alberthua-Perl/tech-docs/blob/master/n8n%20%E8%87%AA%E5%8A%A8%E5%8C%96%E5%B7%A5%E4%BD%9C%E6%B5%81%E5%AE%9E%E6%88%98/%E5%AE%9E%E6%88%983%EF%BC%9An8n%20%E5%AE%A2%E6%88%B7%E9%82%AE%E4%BB%B6%E8%87%AA%E5%8A%A8%E6%94%B6%E5%8F%91%E4%B8%8E%E9%A3%9E%E4%B9%A6%E9%80%9A%E7%9F%A5%E5%93%8D%E5%BA%94/%E5%AE%9E%E6%88%983%EF%BC%9An8n%20%E5%AE%A2%E6%88%B7%E9%82%AE%E4%BB%B6%E8%87%AA%E5%8A%A8%E6%94%B6%E5%8F%91%E4%B8%8E%E9%A3%9E%E4%B9%A6%E9%80%9A%E7%9F%A5%E5%93%8D%E5%BA%94.md)
 - [实战4：n8n 构建 AI 会话智能体](https://github.com/Alberthua-Perl/tech-docs/blob/master/n8n%20%E8%87%AA%E5%8A%A8%E5%8C%96%E5%B7%A5%E4%BD%9C%E6%B5%81%E5%AE%9E%E6%88%98/%E5%AE%9E%E6%88%984%EF%BC%9An8n%20%E6%9E%84%E5%BB%BA%20AI%20%E4%BC%9A%E8%AF%9D%E6%99%BA%E8%83%BD%E4%BD%93/%E5%AE%9E%E6%88%984%EF%BC%9An8n%20%E6%9E%84%E5%BB%BA%20AI%20%E4%BC%9A%E8%AF%9D%E6%99%BA%E8%83%BD%E4%BD%93.md)
+
+### 3.2 RAG & Agent
+
+- <img src="emoji/llama-logo.jpg" style="width:1.5%"> [Agentic RAG 混合检索知识库体系构建实践](https://github.com/Alberthua-Perl/tech-docs/blob/master/%E5%A4%A7%E6%A8%A1%E5%9E%8B%20AIOps%20%E5%AE%9E%E8%B7%B5/Agentic%20RAG%20%E6%B7%B7%E5%90%88%E6%A3%80%E7%B4%A2%E7%9F%A5%E8%AF%86%E5%BA%93%E4%BD%93%E7%B3%BB%E6%9E%84%E5%BB%BA%E5%AE%9E%E8%B7%B5/Agentic%20RAG%20%E6%B7%B7%E5%90%88%E6%A3%80%E7%B4%A2%E7%9F%A5%E8%AF%86%E5%BA%93%E4%BD%93%E7%B3%BB%E6%9E%84%E5%BB%BA%E5%AE%9E%E8%B7%B5.md)
 
 ## <img src="emoji/linux.png" style="width:2%"> 4. Linux 进阶之路
 
