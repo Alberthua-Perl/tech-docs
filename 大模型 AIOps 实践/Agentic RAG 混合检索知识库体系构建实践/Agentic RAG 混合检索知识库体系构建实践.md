@@ -19,6 +19,8 @@
 
 - 支持的文件类型：`.pdf`, `.docx`, `.doc`, `.md`, `.markdown`, `.txt`, `.rst`, `.json`, `.csv`, `.html`, `.htm`,`.xlsx`, `.xls`, `.pptx`, `.ppt` 等
 
+- <img src="images/emoji/github.png" style="width:2%"> 项目地址：https://github.com/Alberthua-Perl/agentic-mixed-rag
+
 ## 文档目录
 
 - [ Agentic RAG 混合检索知识库体系构建实践](#-agentic-rag-混合检索知识库体系构建实践)
