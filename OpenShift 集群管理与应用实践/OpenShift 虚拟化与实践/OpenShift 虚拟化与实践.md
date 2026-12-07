@@ -33,11 +33,17 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
     - [6.3 OpenShift 集群中存在的多种 provisioner](#63-openshift-集群中存在的多种-provisioner)
     - [6.4 各类 provisioner 如何识别 openshift-storage 开头的标识符？](#64-各类-provisioner-如何识别-openshift-storage-开头的标识符)
     - [6.5 更改虚拟机磁盘的存储类（StorageClass）](#65-更改虚拟机磁盘的存储类storageclass)
-  - [7. OADP 备份 KubeVirt 虚拟机](#7-oadp-备份-kubevirt-虚拟机)
-    - [7.1 OADP 备份机制矩阵](#71-oadp-备份机制矩阵)
-    - [7.2 OADP 备份核心概念解析](#72-oadp-备份核心概念解析)
-    - [7.3 OADP 实现虚拟机备份的主要流程](#73-oadp-实现虚拟机备份的主要流程)
-    - [7.4 velero 命令使用示例](#74-velero-命令使用示例)
+  - [7. MTV 实现虚拟机迁移至 OpenShift 虚拟化](#7-mtv-实现虚拟机迁移至-openshift-虚拟化)
+  - [8. OADP 备份 KubeVirt 虚拟机](#8-oadp-备份-kubevirt-虚拟机)
+    - [8.1 OADP 备份机制矩阵](#81-oadp-备份机制矩阵)
+    - [8.2 OADP 备份核心概念解析](#82-oadp-备份核心概念解析)
+    - [8.3 OADP 实现虚拟机备份的主要流程](#83-oadp-实现虚拟机备份的主要流程)
+    - [8.4 velero 命令使用示例](#84-velero-命令使用示例)
+  - [9. 置备虚拟机实例](#9-置备虚拟机实例)
+    - [9.1 虚拟机实例的引导卷来源](#91-虚拟机实例的引导卷来源)
+    - [9.2 创建虚拟机：使用虚拟机实例模板（template）](#92-创建虚拟机使用虚拟机实例模板template)
+    - [9.3 设置虚拟机实例类型资源 \& 偏好设置资源](#93-设置虚拟机实例类型资源--偏好设置资源)
+  - [问题讨论](#问题讨论)
   - [参考文档](#参考文档)
   - [待解决问题](#待解决问题)
 
@@ -707,7 +713,17 @@ sequenceDiagram
 
 💥 功能状态：在部分 OpenShift 版本中，原生存储类迁移可能仍标记为技术预览（Technology Preview），生产环境使用前需确认版本支持情况。
 
-## 7. OADP 备份 KubeVirt 虚拟机
+## 7. MTV 实现虚拟机迁移至 OpenShift 虚拟化
+
+<center><img src="images/mtv-high-level-workflow.png" style="width:80%"></center>
+
+<center>图示：MTV 的高层次工作流（各资源间的协同）</center>
+
+<center><img src="images/mtv-detailed-workflow.png" style="width:80%"></center>
+
+<center>图示：OpenShift 虚拟化迁移流程细节</center>
+
+## 8. OADP 备份 KubeVirt 虚拟机
 
 <center><img src="images/OADP-arch.png" style="width:80%"></center>
 
@@ -717,7 +733,7 @@ sequenceDiagram
 
 <center>图示：OADP 备份 OpenShift 应⽤的流程</center>
 
-### 7.1 OADP 备份机制矩阵
+### 8.1 OADP 备份机制矩阵
 
 针对虚拟机中备份不同类型卷的方式：
 
@@ -751,7 +767,7 @@ sequenceDiagram
 - 如果没有配置 Data Mover，或者 Backup 资源中没有要求搬运数据，它会走 FSB (Kopia)，直接备份目录里的文件。
 - 如果配置了 Data Mover（且环境支持），它也可以走 CSI 快照，然后由 Kopia 引擎搬运。此时两种方式（直接读文件 vs 搬运快照数据）都有可能，取决于具体的 Backup CR 参数（如 snapshotMoveData: true）。
 
-### 7.2 OADP 备份核心概念解析
+### 8.2 OADP 备份核心概念解析
 
 | 资源名称 | 含义解析 | 类比对象 |
 | ----- | ----- | ----- |
@@ -761,7 +777,7 @@ sequenceDiagram
 | **`VolumeSnapshotContent`** | 集群级资源，类似于 PV。它代表存储后端上真实存在的快照数据。它记录了快照的 CSI 驱动、后端快照句柄（Handle）以及它绑定到了哪个 VolumeSnapshot。它由集群管理员（预置备）或快照控制器（动态制备）创建。 | PV（集群级资源） |
 | **`VolumeSnapshotClass`** | 它是快照的 “类别” 定义，类似于 StorageClass 之于卷。它告诉 CSI 驱动（如 ODF 的 openshift-storage.rbd.csi.ceph.com）在创建快照时使用什么参数（例如是否使用特定池）以及删除策略（DeletionPolicy）：是 Delete（删快照时连底层数据一起删）还是 Retain（保留底层数据）。 | StorageClass（集群级资源） |
 
-### 7.3 OADP 实现虚拟机备份的主要流程
+### 8.3 OADP 实现虚拟机备份的主要流程
 
 - 安装 OADP Operator，等待就绪。
 - 定义 ObjectBucketClaim (OBC) 资源创建后端使用的 Bucket 资源作为备份存储位置。
@@ -783,11 +799,366 @@ sequenceDiagram
 - 为需要备份的虚拟机与其他资源添加标签（Label）。
 - openshift-adp 项目中定义 Backup 资源，利用标签完成资源备份。
 
-### 7.4 velero 命令使用示例
+### 8.4 velero 命令使用示例
 
 ```bash
 
 ```
+
+## 9. 置备虚拟机实例
+
+### 9.1 虚拟机实例的引导卷来源
+
+<center><img src="images/bootable-volume-object.png" style="width:80%"></center>
+
+1️⃣ 存储⻩⾦镜像（golden image）容器磁盘（containerdisk）的容器镜像仓库。<br>
+2️⃣ DataImportCron 资源按计划运⾏，以检查存储库中的镜像是否已更新，如果已更新，则将新镜像导⼊集群。<br>
+3️⃣ DataSource 对象是⻩⾦镜像的引⽤。**DataSource 对象⽤于创建可引导卷，它显⽰在 Web 控制台的 Bootable Volumes 列表中。**<br>
+4️⃣ ⼀个 DataVolume 对象，⽤于定义将可引导卷克隆到新虚拟机磁盘（PVC）的请求。<br>
+5️⃣ DataVolume 对象⽤于指定将容器磁盘从镜像仓库克隆到 PVC。<br>
+6️⃣ 从 DataVolume 对象创建的虚拟机磁盘（PVC）。
+
+**DataImportCron** 资源触发导入容器磁盘的过程经历以下阶段：*以 centos-stream10 为例*
+
+```plaintext
+DataImportCron 触发导入
+  → 创建临时 PVC：centos-stream10-<hash>
+  → importer pod 把 containerdisk 内容写入该 PVC
+  → CDI 对该 PVC 打 CSI 卷快照：centos-stream10-7b8634f66cec
+  → ★ 删除临时 PVC（垃圾回收）
+  → DataSource.spec.source 指向快照（Ready）
+```
+
+在 openshift-virtualization-os-images 项目中不存在 PVC，因为导入用的 PVC 是 "临时工"，打完快照就被销毁。
+
+VolumeSnapshotContents 对象指向的 **snapshotHandle** 引用的存储侧的快照，此快照的克隆作为 **虚拟机的引导卷**，此快照并以单独 RBD 映像（csi-snap-<uuid>）存储于 ceph-rdb 存储池，可从以下调用链确定此过程：
+
+![golden-image-datasource-volumesnapshotcontent-1](images/golden-image-datasource-volumesnapshotcontent-1.png)
+
+🧬 以上过程通过如下示例演示：使用 custom-bootable-volume.yaml 文件定义 DataImportCron 资源，运行 *oc apply -f custom-bootable-volume.yaml* 后随机创建 DataSource 与临时 PVC，此资源在 openshift-virtualization-os-images 项目中持续 Pending 状态存在，通过 CSI 在 Ceph 存储侧生成 PVC 的对应快照后即刻删除。
+
+```yaml
+# file: custom-bootable-volume.yaml
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataImportCron
+metadata:
+  annotations:
+    cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    cdi.kubevirt.io/storage.import.storageClass: ocs-external-storagecluster-ceph-rbd-virtualization
+  labels:
+    instancetype.kubevirt.io/default-instancetype: u1.medium    #虚拟机实例类型
+    instancetype.kubevirt.io/default-preference: rhel.9         #虚拟机偏好设置
+  name: custom-from-registry-import-cron
+  namespace: openshift-virtualization-os-images
+spec:
+  garbageCollect: Outdated
+  importsToKeep: 3
+  managedDataSource: custom-from-registry
+  schedule: 0 0 * * 2    #计划任务：同步远程容器镜像仓库中容器磁盘的频率
+  template:
+    metadata: {}
+    spec:
+      source:
+        registry:
+          url: docker://registry.ocp4.example.com:8443/redhattraining/custom-boot-source:latest    #容器磁盘地址
+          secretRef: developer-registry-secret    #openshift-virtualization-os-images 与 openshift-cnv 项目中用于登录 registry 的 secret
+      storage:
+        resources:
+          requests:
+            storage: 10Gi
+        storageClassName: ocs-external-storagecluster-ceph-rbd-virtualization
+```
+
+DataImportCron 资源创建后，Ceph 存储侧快照的 RBD 映像：
+
+![golden-image-datasource-volumesnapshotcontent-2](images/golden-image-datasource-volumesnapshotcontent-2.png)
+
+### 9.2 创建虚拟机：使用虚拟机实例模板（template）
+
+以下是名为 rhel9-mariadb 的虚拟机定义模板：
+
+```yaml
+# file: rhel9-mariadb-template.yaml
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  annotations:
+    defaults.template.kubevirt.io/disk: rootdisk
+    description: Template for Red Hat Enterprise Linux 9 VM or newer. A PVC with the
+      RHEL disk image must be available.
+    iconClass: icon-rhel
+    name.os.template.kubevirt.io/rhel9.0: Red Hat Enterprise Linux 9.0 or higher
+    name.os.template.kubevirt.io/rhel9.1: Red Hat Enterprise Linux 9.0 or higher
+    name.os.template.kubevirt.io/rhel9.2: Red Hat Enterprise Linux 9.0 or higher
+    name.os.template.kubevirt.io/rhel9.3: Red Hat Enterprise Linux 9.0 or higher
+    name.os.template.kubevirt.io/rhel9.4: Red Hat Enterprise Linux 9.0 or higher
+    name.os.template.kubevirt.io/rhel9.5: Red Hat Enterprise Linux 9.0 or higher
+    openshift.io/display-name: Red Hat Enterprise Linux 9 VM MariaDB
+    openshift.io/documentation-url: https://github.com/kubevirt/common-templates
+    openshift.io/provider-display-name: ""
+    openshift.io/support-url: https://github.com/kubevirt/common-templates/issues
+    openshift.kubevirt.io/pronounceable-suffix-for-name-expression: "true"
+    operator-sdk/primary-resource: openshift-cnv/ssp-kubevirt-hyperconverged
+    operator-sdk/primary-resource-type: SSP.ssp.kubevirt.io
+    tags: hidden,kubevirt,virtualmachine,linux,rhel
+    template.kubevirt.io/containerdisks: |
+      registry.redhat.io/rhel9/rhel-guest-image
+    template.kubevirt.io/editable: |
+      /objects[0].spec.template.spec.domain.cpu.sockets
+      /objects[0].spec.template.spec.domain.cpu.cores
+      /objects[0].spec.template.spec.domain.cpu.threads
+      /objects[0].spec.template.spec.domain.memory.guest
+      /objects[0].spec.template.spec.domain.devices.disks
+      /objects[0].spec.template.spec.volumes
+      /objects[0].spec.template.spec.networks
+    template.kubevirt.io/images: |
+      https://access.redhat.com/downloads/content/479/ver=/rhel---9/9.0/x86_64/product-software
+    template.kubevirt.io/provider: ""
+    template.kubevirt.io/provider-support-level: Full
+    template.kubevirt.io/provider-url: https://www.redhat.com
+    template.kubevirt.io/version: v1alpha1
+    template.openshift.io/bindable: "false"
+  creationTimestamp: "2026-12-04T11:51:51Z"
+  labels:
+    app.kubernetes.io/component: templating
+    app.kubernetes.io/managed-by: ssp-operator
+    app.kubernetes.io/name: custom-templates
+    app.kubernetes.io/part-of: hyperconverged-cluster
+    app.kubernetes.io/version: 4.18.11
+    flavor.template.kubevirt.io/small: "true"
+    os.template.kubevirt.io/rhel9.0: "true"
+    os.template.kubevirt.io/rhel9.1: "true"
+    os.template.kubevirt.io/rhel9.2: "true"
+    os.template.kubevirt.io/rhel9.3: "true"
+    os.template.kubevirt.io/rhel9.4: "true"
+    os.template.kubevirt.io/rhel9.5: "true"
+    template.kubevirt.io/architecture: amd64
+    template.kubevirt.io/type: vm
+    template.kubevirt.io/version: v0.32.2
+    vm.kubevirt.io/template: rhel9-server-small
+    vm.kubevirt.io/template.namespace: openshift
+    workload.template.kubevirt.io/server: "true"
+  name: rhel9-mariadb
+  namespace: replicating-create
+  resourceVersion: "32372266"
+  uid: 5f3fdffb-0a7d-4042-8448-b9f5fdc431df
+objects:
+- apiVersion: kubevirt.io/v1
+  kind: VirtualMachine
+  metadata:
+    annotations:
+      vm.kubevirt.io/validations: |
+        [
+          {
+            "name": "minimal-required-memory",
+            "path": "jsonpath::.spec.domain.memory.guest",
+            "rule": "integer",
+            "message": "This VM requires more memory.",
+            "min": 1610612736
+          }
+        ]
+    labels:
+      app: ${NAME}
+      kubevirt.io/dynamic-credentials-support: "true"
+      vm.kubevirt.io/template: rhel9-mariadb
+      vm.kubevirt.io/template.namespace: replicating-create
+      vm.kubevirt.io/template.revision: "1"
+    name: ${NAME}
+    namespace: replicating-create
+  spec:
+    dataVolumeTemplates:
+    - metadata:
+        name: dv-${NAME}-rootdisk-lgp90q
+      spec:
+        source:
+          http:
+            url: http://utility.lab.example.com:8080/openshift4/images/rhel9-mariadb.qcow2    #指定虚拟机的根磁盘
+        storage:
+          accessModes:
+          - ReadWriteMany
+          resources:
+            requests:
+              storage: 30Gi
+          storageClassName: ocs-external-storagecluster-ceph-rbd-virtualization
+          volumeMode: Block
+    runStrategy: Halted
+    template:
+      metadata:
+        annotations:
+          vm.kubevirt.io/flavor: small
+          vm.kubevirt.io/os: rhel9
+          vm.kubevirt.io/workload: server
+        labels:
+          kubevirt.io/domain: ${NAME}
+          kubevirt.io/size: small
+      spec:
+        architecture: amd64
+        domain:
+          cpu:
+            cores: 1
+            sockets: 1
+            threads: 1
+          devices:
+            disks:
+            - bootOrder: 2
+              disk:
+                bus: virtio
+              name: cloudinitdisk
+            - bootOrder: 1
+              disk:
+                bus: virtio
+              name: rootdisk
+            interfaces:
+            - masquerade: {}
+              model: virtio
+              name: default
+            rng: {}
+          features:
+            smm:
+              enabled: true
+          firmware:
+            bootloader:
+              efi: {}
+          memory:
+            guest: 2Gi
+        evictionStrategy: LiveMigrate
+        networks:
+        - name: default
+          pod: {}
+        terminationGracePeriodSeconds: 180
+        volumes:
+        - dataVolume:
+            name: dv-${NAME}-rootdisk-lgp90q
+          name: rootdisk
+        - cloudInitNoCloud:
+            userData: |
+              #cloud-config
+              user: developer
+              password: developer
+              chpasswd:
+                expire: false
+          name: cloudinitdisk
+parameters:
+- description: VM name
+  from: rhel9-[a-z0-9]{16}
+  generate: expression
+  name: NAME
+- description: Name of the DataSource to clone
+  name: DATA_SOURCE_NAME
+  value: rhel9
+- description: Namespace of the DataSource
+  name: DATA_SOURCE_NAMESPACE
+  value: openshift-virtualization-os-images
+- description: Randomized password for the cloud-init user cloud-user
+  from: '[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}'
+  generate: expression
+  name: CLOUD_USER_PASSWORD
+```
+
+使用以上虚拟机模板创建虚拟机实例：
+
+```bash
+$ oc process -f rhel9-mariadb-template.yaml \
+  -p NAME=cli-vm \
+  -p CLOUD_USER_PASSWORD=redhat123 | oc create -f -
+virtualmachine.kubevirt.io/cli-vm created
+```
+
+### 9.3 设置虚拟机实例类型资源 & 偏好设置资源
+
+1️⃣ VirtualMachineInstancetype 定义与创建：
+
+```bash
+$  virtctl create instancetype \
+  --name replicating-create --cpu 1 --memory 3Gi \
+  --namespace replicating-create
+apiVersion: instancetype.kubevirt.io/v1beta1
+kind: VirtualMachineInstancetype
+metadata:
+  creationTimestamp: null
+  name: replicating-create
+  namespace: replicating-create
+spec:
+  cpu:
+    guest: 1
+  memory:
+    guest: 3Gi
+# 直接创建虚拟机实例类型将直接返回定义
+
+$ virtctl create instancetype \
+  --name replicating-create --cpu 1 --memory 3Gi \
+  -n replicating-create | oc apply -f -
+virtualmachineinstancetype.instancetype.kubevirt.io/replicating-create created
+# 搭配 oc apply 命令可创建虚拟机实例类型
+```
+
+2️⃣ VirtualMachinePreference 定义与创建：
+
+```bash
+$ virtctl create preference --name replicating-create \
+  -n replicating-create \
+  --volume-storage-class ocs-external-storagecluster-ceph-rbd-virtualization
+apiVersion: instancetype.kubevirt.io/v1beta1
+kind: VirtualMachinePreference
+metadata:
+  creationTimestamp: null
+  name: replicating-create
+  namespace: replicating-create
+spec:
+  volumes:
+    preferredStorageClassName: ocs-external-storagecluster-ceph-rbd-virtualization
+# 返回输出1
+```
+
+并⾮所有 **spec 选项** 都可以通过 virtctl 命令进⾏设置。使⽤以下命令显⽰⽰例的 **vmcp.spec 部分**：
+
+```bash
+$ oc get vmcp rhel.9 -o yaml | yq -r .spec
+...output omitted...
+requirements:
+  cpu:
+    guest: 1
+  memory:
+    guest: 1536Mi
+# 返回输出2
+```
+
+将以上 *输出1* 与 *输出2* 合并至同一文件中后编辑，如下所示：
+
+```yaml
+# file: custom-preference.yaml
+apiVersion: instancetype.kubevirt.io/v1beta1
+kind: VirtualMachinePreference
+metadata:
+  creationTimestamp: null
+  name: replicating-create
+  namespace: replicating-create
+spec:
+  volumes:
+    preferredStorageClassName: ocs-external-storagecluster-ceph-rbd-virtualization
+  requirements:
+    cpu:
+      guest: 1
+    memory:
+      guest: 3Gi
+```
+
+创建 VirtualMachinePreference 资源：
+
+```bash
+$ oc apply -f custom-preference.yaml
+```
+
+## 问题讨论
+
+1️⃣ 创建虚拟机实例的方法有哪几种？
+
+2️⃣ 虚拟机实例的引导卷有哪些来源？
+
+3️⃣ **<font color="orange">问题：DataSource 对象的来源有哪几种？</font>**
+
+- [x] 命令行 oc apply -f 命令指定资源定义文件创建 DataImportCron 资源时一并生成 DataSource 对象。
+- [x] Web UI 界面中采用 **Virtualization > Bootable volumes > Add volume (with form) > Upload PVC image + Preference + Default Instance Type** 添加可引导卷，将生成 DataSource 对象。
 
 ## 参考文档
 
@@ -815,6 +1186,8 @@ sequenceDiagram
   - [velero | GitHub](https://github.com/velero-io/velero)
   - [VELERO](https://velero.io/)
   - 🧪 [Red Hat OpenShift Virtualization: Migrate VMs from VMware vSphere to Red Hat OpenShift Virtualization | GitHub](https://github.com/RedHatQuickCourses/ocpvirt-migration)
+- [v1beta1.DataImportCron | KubeVirt user guide](https://kubevirt.io/cdi-api-reference/main/definitions.html#_v1beta1_dataimportcron)
+- [containerDisk Workflow Example | KubeVirt user guide](https://kubevirt.io/user-guide/storage/disks_and_volumes/#containerdisk-workflow-example)
 
 ## 待解决问题
 

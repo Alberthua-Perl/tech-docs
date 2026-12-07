@@ -51,7 +51,9 @@
       - [7.8.6 6️⃣ 模式 2 中采用 CUDN 的 **L2 拓扑**：同一广播域中跨节点虚拟机的通信（东西向流量）](#786-6️⃣-模式-2-中采用-cudn-的-l2-拓扑同一广播域中跨节点虚拟机的通信东西向流量)
       - [7.8.7 7️⃣ 模式 2 中采用 CUDN 的 **L3 拓扑**：不同广播域中跨节点虚拟机的通信（东西向流量）](#787-7️⃣-模式-2-中采用-cudn-的-l3-拓扑不同广播域中跨节点虚拟机的通信东西向流量)
       - [7.8.8 8️⃣ 模式 2 中采用 CUDN 的 **L3 拓扑**：虚拟机访问集群外部（南北向流量）](#788-8️⃣-模式-2-中采用-cudn-的-l3-拓扑虚拟机访问集群外部南北向流量)
+    - [🌾 7.9 总结：OVN 逻辑对象全览表](#-79-总结ovn-逻辑对象全览表)
   - [🔥 8. OpenShift 集群网络类型](#-8-openshift-集群网络类型)
+  - [9. OpenShift 网络策略限制流量访问](#9-openshift-网络策略限制流量访问)
   - [参考链接](#参考链接)
 
 ## 1. 文档说明
@@ -1331,6 +1333,28 @@ graph TB
     class G2,T2,V2,BI2,GV1,GV2 flow_l2;
 ```
 
+### 🌾 7.9 总结：OVN 逻辑对象全览表
+
+**OVN 逻辑交换机**：
+
+| 名称 | 所属网络 | 关键地址 | 功能 |
+| ----- | ----- | ----- | ----- |
+| cluster_udn_cluster.udn.fortunate.swallow_ovn_layer2_switch | CUDN（唯一） | 192.168.1.0/24（用户大二层）+ 100.65.0.0/16（GR join 子网共存于同一广播域）| 	CUDN 的大二层交换机，跨全部节点/命名空间；承载 VM 端口、k8s- 节点管理口、每节点 GR 的 stor- 端口——东西向流量的中枢 |
+| ext_cluster_udn_cluster.udn.fortunate.swallow_master01/02 | CUDN（每节点一座） | 无独立网段（二层转接）| CUDN 每节点的"外部交换机"：localnet 端口对接物理 br-ex（经专属 patch），etor 端口接本节点 GR——CUDN 南北向出口 |
+| master01 / master02 | 默认网络（每节点一座）| 各节点 pod 子网（如 10.10.0.0/23） | 默认网络的节点交换机，承载本节点 pod 端口，东西向跨节点走 ovn_cluster_router 路由 |
+| ext_master01/02 | 默认网络（每节点一座） | 无 | 默认网络的节点外部交换机：localnet 口接 br-ex（普通 patch），etor 接 GR_masterXX——默认网络南北向出口 |
+| join | 默认网络（集群一座） | 100.64.0.0/16（默认 join 子网） | 连接 ovn_cluster_router 与各节点 GR_masterXX 的转接交换机——集群路由器到节点网关的 "走廊" |
+| transit_switch | 默认网络（集群一座） | 100.88.0.0/16 | 互联所有默认网络 GR（tstor- 端口，每节点 100.88.0.x）—— 为 EgressIP 等功能提供 GR 间骨干；与 CUDN 无关 |
+
+**OVN 逻辑路由器**：
+
+| 名称 | 所属网络 | 关键端口 | 功能 |
+| ----- | ----- | ----- | ----- |
+| GR_cluster_udn_cluster.udn.fortunate.swallow_master01/02 | CUDN（每节点一座） | stor-..._masterXX（在 L2 交换机上，joinIP 100.65.0.x）+ rtoe-GR_...（在 ext 交换机上） | CUDN 每节点的网关路由器：东西向负责 VM 跨节点路由（经对端 joinIP + SNAT/conntrack）；南北向负责出 CUDN 的转发，经 ext→br-ex→ens3 时做 SNAT 到节点 IP |
+| GR_master01/02 | 默认网络（每节点一座） | rtoj-（join 侧）、rtoe-（ext 侧）、rtots-（transit 侧） | 默认网络每节点网关路由器：pod 出集群 SNAT、NodePort/EgressIP 落地 |
+| ovn_cluster_router | 默认网络（集群一座） | rtos-masterXX（各节点交换机）、rtoj-ovn_cluster_router（join 侧） | 默认网络的集群中心路由器：跨节点 pod 子网路由、Service 集群内路由 |
+| cluster_udn_..._ovn_layer2_switch（路由器，与交换机同名基） | CUDN | rtos-..._ovn_layer2_switch（在 L2 交换机上，与 stor- 成对） | CUDN 段路由接入点（anycast 网关/段间路由的实现载体，L2 拓扑下不承载用户子网间路由） |
+
 ## 🔥 8. OpenShift 集群网络类型
 
 | 网络类型 | 默认集成 | 实现方式 | 关键资源 / 配置 | 外部访问方式 |
@@ -1339,6 +1363,145 @@ graph TB
 | **Pod SDN 网络** | ✅ | OVN-Kubernetes（Geneve 隧道 + OVS 流表；4.12 起默认，OpenShiftSDN 已废弃） | 节点子网分配、`k8s.ovn.org/pod-networks` 注解、br-int/br-ex、ovn-k8s-mp0 | 不直接对外：入向必须经过 Service；出向经 SNAT（可配 EgressIP 固定出口地址） |
 | **UDN 网络** | ✅（4.17 Tech Preview → 4.18 GA） | OVN-Kubernetes 提供的 UserDefinedNetwork CRD（底层仍走 OVN 逻辑交换机/路由器） | UserDefinedNetwork CR、NetworkAttachmentDefinition；注解 `k8s.ovn.org/pod-networks` | Primary UDN：支持 Service（ClusterIP 由 OVN LB 提供，LoadBalancer 可用 MetalLB）；Secondary UDN：仅供集群内/二层互通，无外部访问能力 |
 | **辅助网络** | ✅（Multus 元插件默认随集群安装） | Multus CNI（元插件）+ 各 CNI 插件：<br> ✅ ovn-k8s-cni-overlay（与 Pod 网络同栈）<br> ✅ bridge、host-device、macvlan、ipvlan <br> ❌ SR-IOV：默认不带，需额外安装 **SR-IOV Network Operator** | **NAD**（NetworkAttachmentDefinition）：定义附加网络 <br> **NNCP / NNCE**（NodeNetworkConfigurationPolicy/Enactment）：nmstate 节点网络配置 <br> Pod 注解 `k8s.v1.cni.cncf.io/networks` 引用 | 取决于插件：<br> macvlan/ipvlan/host-device → 直接共享节点物理接口所在网络 <br> bridge → 映射节点网桥 <br> SR-IOV → VF 直通物理网络 |
+
+## 9. OpenShift 网络策略限制流量访问
+
+配置网络策略如下示例：
+
+发起访问的项目为 *another-ns*，其中运行 client-another-ns 虚拟机；被访问的项目为 *network-policy*，其中运行 client 虚拟机与提供 HTTPD 服务的 httpd-server 虚拟机。需要使得 client-another-ns 虚拟机能访问 httpd-server 虚拟机，而 *network-policy* 项目中的 client 虚拟机无法访问同一项目中的 httpd-server 虚拟机。
+
+1️⃣ 设置命名空间标签：<br>
+
+```bash
+$ oc label namespaces another-ns app=allow-http
+# 发起访问的命名空间标签
+$ oc label namespaces network-policy app=allow-local-http
+# 被访问的命名空间标签
+```
+
+2️⃣ 声明各类网络策略：<br>
+
+**策略1**：拒绝本命名空间中的全部入站与出站流量
+
+```yaml
+# file: deny-all-default.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  generation: 2
+  name: deny-all-default
+  namespace: network-policy
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+```
+
+**策略2**：设置 Ingress 规则，允许不同命名空间中的 client-another-ns 虚拟机和同一命名空间中的 client 虚拟机可访问 httpd-server 虚拟机
+
+```yaml
+# file: allow-httpd-server.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  generation: 1
+  name: allow-httpd-server
+  namespace: network-policy
+spec:
+  podSelector:
+    matchLabels:
+      vm.kubevirt.io/name: httpd-server    #被访问的虚拟机
+  policyTypes:
+    - Ingress    #被访问的策略类型
+  ingress:
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            app: allow-http    #允许来自带有 allow-http 标签的命名空间访问
+        podSelector:
+          matchLabels:
+            vm.kubevirt.io/name: client-another-ns    #允许名为 client-another-ns 虚拟机的访问
+      - namespaceSelector:
+          matchLabels:
+            app: allow-local-http    #允许来自带有 allow-local-http 标签的命名空间访问
+        podSelector:
+          matchLabels:
+            vm.kubevirt.io/name: client    #允许名为 client 虚拟机的访问
+      ports:    #访问的 httpd-server 的端口
+        - port: 80
+          protocol: TCP
+```
+
+**策略3**：设置 Egress 规则，由于默认拒绝 network-policy 命名空间中的全部出站流量，因此，必须添加 client 虚拟机对 openshift-dns 项目和对 httpd-server 虚拟机的出站请求。
+
+```yaml
+# file: allow-curl-httpd.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-curl-httpd
+  namespace: network-policy
+spec:
+  podSelector:
+    matchLabels:
+      vm.kubevirt.io/name: client    #egress 请求从 client 虚拟机发出
+  policyTypes:
+    - Egress    #出站的策略类型
+  egress:
+    - to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: openshift-dns
+            #重要：策略1中的 egress 规则会默认拒绝全部出站流量，因此，需要加上对 openshift-dns 项目的访问才能完成对域名的解析！
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+      - podSelector:    #未加 namespaceSelector 表示同一命名空间内
+          matchLabels:
+            vm.kubevirt.io/name: httpd-server    #egress 规则允许对 httpd-server 的访问
+      ports:
+        - port: 80
+          protocol: TCP
+```
+
+**策略4**：设置 route 规则
+
+```yaml
+# file: allow-ingress-from-route
+kind: NetworkPolicy
+apiVersion: networking.k8s.io/v1
+metadata:
+  name: allow-ingress-from-route
+  namespace: network-policy
+spec:
+  podSelector:
+    matchLabels:
+      vm.kubevirt.io/name: httpd-server    #被访问的虚拟机
+  policyTypes:
+    - Ingress    #被访问的策略类型
+  ingress:
+    - from:
+      - namespaceSelector:
+          matchLabels:
+            policy-group.network.openshift.io/ingress: ''
+```
+
+3️⃣ 创建各类网络策略：<br>
+
+```bash
+$ oc apply -f deny-all-default.yaml
+$ oc apply -f allow-httpd-server.yaml
+$ oc apply -f allow-curl-httpd.yaml
+$ oc apply -f allow-ingress-from-route
+```
+
+4️⃣ 验证连通性测试：<br>
+
+![networkpolicy-connection-test](images/networkpolicy-connection-test.png)
 
 ## 参考链接
 
