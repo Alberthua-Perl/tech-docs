@@ -43,6 +43,14 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
     - [9.1 虚拟机实例的引导卷来源](#91-虚拟机实例的引导卷来源)
     - [9.2 创建虚拟机：使用虚拟机实例模板（template）](#92-创建虚拟机使用虚拟机实例模板template)
     - [9.3 设置虚拟机实例类型资源 \& 偏好设置资源](#93-设置虚拟机实例类型资源--偏好设置资源)
+  - [10. OpenShift 虚拟化中的实时迁移](#10-openshift-虚拟化中的实时迁移)
+    - [10.1 实时迁移的前提条件](#101-实时迁移的前提条件)
+    - [10.2 实时迁移的预留内存计算](#102-实时迁移的预留内存计算)
+    - [10.3 实时迁移的内容](#103-实时迁移的内容)
+    - [10.4 实时迁移的原理](#104-实时迁移的原理)
+    - [10.5 pre-copy 迁移策略的时序调用](#105-pre-copy-迁移策略的时序调用)
+    - [10.6 post-copy 迁移策略的时序调用](#106-post-copy-迁移策略的时序调用)
+    - [10.7 调整 HyperConverged CR 实例的场景](#107-调整-hyperconverged-cr-实例的场景)
   - [问题讨论](#问题讨论)
   - [参考文档](#参考文档)
   - [待解决问题](#待解决问题)
@@ -1149,6 +1157,245 @@ spec:
 $ oc apply -f custom-preference.yaml
 ```
 
+## 10. OpenShift 虚拟化中的实时迁移
+
+### 10.1 实时迁移的前提条件
+
+要执⾏实时迁移，集群必须具有⾜够的 RAM 和⽹络带宽，并且虚拟机必须满⾜以下条件：
+
+- 底层 PVC 必须使⽤ **ReadWriteMany（RWX）** 访问模式。如果不在虚拟机的 DataVolume 对象中配置访问模式（accessModes）和卷模式（volumeMode）参数，则存储配置集（storageprofile）中为存储类定义的值将应⽤到 PVC。
+- pod ⽹络不得配置 bridge 绑定类型。
+- 端⼝ 49152 和 49153 在虚拟机的 virt-launcher pod 中必须可⽤；如果在 masquerade ⽹络接⼝中指定了这些端⼝，则实时迁移会失败。
+- 如果虚拟机定义了 CPU 模型，则集群必须具有⽀持该 CPU 的可⽤节点。
+
+### 10.2 实时迁移的预留内存计算
+
+OpenShift 虚拟化的虚拟机实时迁移过程中，集群必须具有⾜够的备⽤内存，以⽀持导致实时迁移的节点排空。节点被排空（drain）时（集群升级、维护），上面的 VM 必须热迁移到别的节点。VM 落位靠的是 K8s 调度器的 memory request 记账，而 KubeVirt 默认不做 **内存超配**（guest 内存 = pod 内存请求，1:1 预留）。所以集群必须预先留出足够的 "空闲内存请求容量"，否则迁移出的 VM 会卡在 Pending —— 节点已排空，VM 却无法落地。
+
+考虑最坏的情形：正在被排空的 N 个节点，恰好个个都是 "内存最满" 的节点，它们的 VM 要同时迁入剩余节点。所以按 "N × 最重节点的内存量" 做容量冗余，而不是 N × 平均值（这是近似保守估算）。可使⽤以下公式来确定⼤约所需的备⽤内存：
+
+```plaintext
+required reserved memory = (maximum number of nodes that can drain in parallel) x (highest total VM memory request allocations across nodes)，即，
+
+所需预留内存 ≈ (可同时排干的节点数) × (单节点最大 VM 内存请求总量)
+
+比如，3 个节点可并行排干 × 最重节点上 VM 请求共 100Gi，那么集群至少要有大约 300Gi 的未分配内存请求容量。
+```
+
+### 10.3 实时迁移的内容
+
+**迁移时不动的部分**：共享存储
+
+```plaintext
+源节点 virt-launcher   ──┐
+                        ├── 同一块 RBD 卷（外部 Ceph，两端同时挂载）
+目标节点 virt-launcher ──┘
+```
+
+源/目标的 virt-launcher pod 都通过 CSI 把 **同一个 RBD image** 挂到本地（block 模式，accessMode RWX，Ceph 天然支持多客户端并发）；磁盘数据 0 字节迁移—— 拷贝磁盘只在 **block migration**（非共享存储迁移）时才发生，共享存储模式下根本不需要。
+
+**迁移时的实际内容**：
+
+| 内容 | 说明 |
+| ----- | ----- |
+| 内存 | QEMU 迭代式拷贝脏页（**pre-copy 循环，直到脏页速率收敛**），最后瞬间暂停源 VM、同步剩余 dirty pages + CPU/设备状态 |
+| 设备状态 | CPU 寄存器、virtio 设备（含已排队未完成的 I/O 请求） |
+| 存储 I/O 交接 | 切换瞬间源 QEMU 停写，目标 QEMU 从 RBD 同一位置继续读写（无数据搬迁） |
+| 网络重建 | VMI 的逻辑端口绑定从源 chassis 改挂到目标 chassis（OVN port_binding 迁移）＋ 目标侧 tap/veth 按原 MAC/IP 接入 → 发 GARP 刷新交换机表项 —— 所以准确说是 "**端口身份迁移**"，而非连接状态迁移（TCP 连接本身会断，靠 guest 应用重连或 keepalive 恢复） |
+
+正如下所示，在虚拟机完成实时迁移后，在源 master02 节点上的逻辑端口会改挂到其他目标节点（chassis）上：
+
+![vm-ovn-port-binding](images/vm-ovn-port-binding.png)
+
+### 10.4 实时迁移的原理
+
+实时迁移的内存行为本质是 QEMU 的 **pre-copy（预拷贝）算法** —— 两端内存呈 **"源全量在用、目标逐轮逼近、最后瞬间交接"** 的形态；pre-copy 的设计思路是 **"跟踪变脏 + 反复重传 + 最后停写兜底"**。guest 在迁移期间必然继续改内存，机制分三层消化：
+
+**跟踪层**：写操作必然留痕
+
+KVM 开启迁移后为内存建立 **脏页位图**（dirty bitmap）：guest 每次写 RAM，硬件/KVM 自动把对应页的 bit 置 1 —— 硬件级记录，guest 无感知、无法绕过；拷贝某页时会清它的 bit，之后这页若再被写，bit 又会被置 1。所以 "拷贝过的页被再次修改" 完全在掌握之中，不存在遗漏。
+
+**重传层**：每轮只补增量，直到追平
+
+```plaintext
+第1轮：拷全量，清位图
+第2轮：只拷 "第1轮拷完后又被弄脏的页"，清位图
+第3轮：同上,循环往复
+直到：一轮内新增脏页少到能在停机预算内传完
+```
+
+某页被改了 N 次，就重传 N 次，不追求 "一次拷对"，只追求最终 "收敛"；拷贝和 guest 运行并发进行，极端情况下某页可能在传输途中又被改写，没关系：位图已记录，下一轮再发，最终状态由后面轮次纠正。
+
+**兜底层**：切换瞬间的停写
+
+```plaintext
+源 VM 暂停（stop）
+  → 此时位图冻结，不可能再有新脏页 ★ 唯一的 "保证" 发生在这里
+  → 把剩余全部脏页 + CPU/设备状态一次性传完
+  → 目标接管，源退出
+```
+
+只有源 VM 被暂停的这一刻，"不再变脏" 才成立；之后目标以与源完全一致的状态继续运行。
+
+| 阶段 | 源 VM 内存 | 目标 VM 内存 |
+| ----- | ----- | ----- |
+| 开始 | 全量在用，正常读写 | QEMU 分配等量 RAM（内存请求已预留），内容为空 |
+| 迭代拷贝 | 持续运行、持续变脏（脏页被位图 **bitmap** 跟踪） | **逐轮接收**拷贝页，每轮只补差量（被弄脏的页），内容逐渐逼近源 |
+| 收敛判断 | 脏页产生速率 < 拷贝速率（或逼近停机阈值） | 已接近全量 |
+| 切换（stop-and-copy） | **暂停**，最后一批脏页 + CPU/设备状态一次性拷完 | 接管，从完全一致的状态继续运行 |
+| 结束后 | virt-launcher pod 删除，内存释放 | 正式接管，成为唯一运行副本 |
+
+- **脏页跟踪**：源 QEMU 用内存位图记录每轮拷贝后被 guest 改写的页，下一轮只重传这些页 —— 所以带宽消耗是 "全量一遍 + 每轮增量"，不是反复全量。
+- **收敛条件**：当一轮中新增脏页少到能在停机预算内传完（OpenShift 受 completionTimeoutPerGiB、停机时间上限约束），就进入切换；**<font color="orange">若迟迟不收敛，可选策略介入</font>**：
+  - `post-copy`（allowPostCopy）：反向思路 —— 目标先 "空壳" 启动运行，缺页时按需从源拉取（page fault 触发按需传输），源保持运行直到传完再退出。
+  - `auto-converge`（allowAutoConverge）：主动降源 VM 的 CPU 配额，压低脏页产生速率，强制收敛。
+- **内存请求的双重占用**：迁移期间源、目标节点都按 VM 的内存 request 记账（目标 pod 调度时就已预留），所以 **<font color="red">迁移窗口内集群要承担 2×内存请求</font>** —— 这也正是前面 "预留内存容量" 公式关注的点。
+- 目标节点上未被拷贝触及的页不占用实际物理内存（按需落地），所以拷贝期间目标的实际物理占用通常小于全量，但调度/request 层面按全量预留。
+
+### 10.5 pre-copy 迁移策略的时序调用
+
+OpenShift 虚拟化实时迁移的完整时序如下（参与方标注资源类型，按 "准备 → 预拷贝 → 切换 → 收尾" 四段组织）：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 用户/系统
+    participant MIG as VirtualMachineInstanceMigration<br/>[CR, kubevirt.io/v1]
+    participant VC as virt-controller<br/>[Deployment → Pod]
+    participant LP2 as virt-launcher-target<br/>[Pod, 目标节点]
+    participant VH1 as virt-handler<br/>[DaemonSet → Pod, 源节点]
+    participant VH2 as virt-handler<br/>[DaemonSet → Pod, 目标节点]
+    participant LP1 as virt-launcher-source<br/>[Pod, 源节点]
+    participant Q1 as QEMU-源
+    participant Q2 as QEMU-目标
+    participant OVN as OVN 控制面
+
+    rect rgb(219,233,249)
+        Note over U,LP2: 阶段一：准备（目标 pod 拉起）
+        U->>MIG: 创建（virtctl migrate / 节点排空 / 升级驱逐）
+        MIG-->>VC: watch 到新 Migration CR
+        VC->>VC: 选定目标节点（可调度性/存储可达检查）
+        VC->>LP2: 创建目标 virt-launcher pod<br/>QEMU 以 -incoming 模式等待
+        LP2-->>VC: Pod Ready
+        VC-->>MIG: Phase: Scheduling → Scheduled
+    end
+
+    rect rgb(255,242,204)
+        Note over MIG,Q1: 阶段二：迁移通道建立 + 预拷贝
+        MIG-->>VH1: 源节点 handler 接管执行
+        VH1->>VH2: 经 target 节点 migration proxy<br/>建立源→目标控制通道
+        VH1->>Q1: libvirt migrateToURI3() 发起迁移
+        Q1->>Q2: 连接目标 QEMU（incoming socket）
+        loop pre-copy 迭代（KVM bitmap 跟踪脏页）
+            Q1->>Q2: 第1轮：全量内存页
+            Note right of Q1: 脏页位图置位/取走<br/>guest 全程无感知运行
+            Q1->>Q2: 第N轮：仅增量脏页
+        end
+        Q1->>Q1: 收敛判断<br/>脏页速率 < 拷贝速率<br/>（可选：auto-converve 节流 CPU 强制收敛）
+    end
+
+    rect rgb(212,247,212)
+        Note over Q1,OVN: 阶段三：切换（stop-and-copy）
+        Q1->>Q1: 暂停源 VM（位图冻结）★
+        Q1->>Q2: 最后一批脏页 + CPU 寄存器 + 设备状态
+        Q2-->>VH2: 目标接管完成，VM 恢复运行
+        VH2-->>VC: 上报迁移成功
+    end
+
+    rect rgb(232,232,232)
+        Note over VC,OVN: 阶段四：收尾（状态与网络迁移）
+        VC->>VC: 更新 VMI status.nodeName → 目标节点
+        VMI-->>OVN: 逻辑端口绑定迁移至目标 chassis<br/>发送 GARP 刷新 MAC 表
+        VC->>LP1: 删除源 virt-launcher pod（源节点内存释放）
+        VC-->>MIG: Phase: Succeeded（源/目标 handler 上报）
+    end
+
+    Note over Q1,OVN: 共享存储（外部 Ceph RBD）情形：<br/>磁盘零拷贝，两端共挂同一卷；<br/>BlockMigration 情形：此阶段叠加 QEMU drive-mirror 块镜像
+```
+
+实时迁移 = CR 触发 → 目标 pod 预置 → handler 对端建链 → QEMU 脏页迭代拷贝 → 停写切换 → VMI 落位新节点 + OVN 端口迁移 → 清理源 pod，其中只有内存/设备状态在流动，共享存储的磁盘始终原地不动。
+
+### 10.6 post-copy 迁移策略的时序调用
+
+post-copy 的时序与 pre-copy 把 "拷贝" 和 "切换" 的顺序整个颠倒：先切换、后补页，目标 VM 带着 "空心内存" 提前开跑，缺哪页向源要哪页。时序图如下（阶段二之后与 pre-copy 完全不同）：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 用户/系统
+    participant MIG as VirtualMachineInstanceMigration<br/>[CR, kubevirt.io/v1]
+    participant VC as virt-controller<br/>[Deployment → Pod]
+    participant LP2 as virt-launcher-target<br/>[Pod, 目标节点]
+    participant VH1 as virt-handler<br/>[DaemonSet → Pod, 源节点]
+    participant VH2 as virt-handler<br/>[DaemonSet → Pod, 目标节点]
+    participant LP1 as virt-launcher-source<br/>[Pod, 源节点]
+    participant Q1 as QEMU-源<br/>（切换后保持存活）
+    participant Q2 as QEMU-目标
+    participant OVN as OVN 控制面
+
+    rect rgb(219,233,249)
+        Note over U,LP2: 阶段一：准备（与 pre-copy 相同）
+        U->>MIG: 创建（需集群允许 allowPostCopy）
+        MIG-->>VC: watch
+        VC->>LP2: 创建目标 pod（-incoming 等待）
+        LP2-->>VC: Ready
+        VC-->>MIG: Phase: Scheduled
+    end
+
+    rect rgb(255,242,204)
+        Note over MIG,Q2: 阶段二：立即切换（几乎不拷内存！）
+        MIG-->>VH1: 源 handler 接管
+        VH1->>Q1: 发起 post-copy 迁移
+        Q1->>Q2: 仅传：CPU 状态 + 设备状态<br/>内存页 ★一页不传★
+        Q2->>Q2: 目标 VM 立即恢复运行<br/>（大量 RAM 页处于"缺失"占位状态）
+        Q1->>Q2: 建立缺页请求的反向通道<br/>QEMU 注册 userfault 监听
+    end
+
+    rect rgb(212,247,212)
+        Note over Q1,Q2: 阶段三：按需取页（guest 驱动 + 后台补传 双通道）
+        loop guest 访问缺失页（page fault）
+            Q2->>Q2: 缺页处理线程拦截，记录该页地址
+            Q2->>Q1: 按需请求该页
+            Q1->>Q2: 返回页内容
+            Q2->>Q2: 填充内存、恢复 guest 该次访问
+        end
+        par 并行后台通道
+            Q1->>Q2: 后台迭代推送剩余页<br/>（避免 guest 把所有页都 fault 一遍）
+        and
+            Q2->>Q1: 合并已传位图，缩小 fault 范围
+        end
+    end
+
+    rect rgb(232,232,232)
+        Note over VC,OVN: 阶段四：收尾
+        Q1->>VH1: 全部页传输完毕（位图清零）
+        VH1-->>VC: 上报完成
+        VC->>VC: 更新 VMI status.nodeName
+        VMI-->>OVN: 端口绑定迁移 + GARP
+        VC->>LP1: 删除源 pod（全部内存此刻才释放）
+        VC-->>MIG: Phase: Succeeded
+    end
+
+    Note over Q1,Q2: 风险窗口：从阶段二切换完成到阶段四之前，<br/>若源节点/源 QEMU 故障 → 缺失页永久丢失 → VM 直接宕机（pre-copy 可回退，post-copy 不可）
+```
+
+pre-copy 与 post-copy 的时序对照：
+
+| 维度 | pre-copy | post-copy |
+| ----- | ----- | ----- |
+| 切换时机 | 脏页收敛之后（可能要跑很多轮） | 几乎立即（通道建好就切） |
+| 切换时内存状态 | 两端基本一致 | 目标基本为空，仅骨架状态 |
+| 停机时间 | 收敛轮数决定，可能很长 | 极短（几乎无内存要同步） |
+| 切换后带宽消耗 | 无 | guest 运行期间持续按需取页 + 后台补传 |
+| 源端生命周期 | 切换后即退出 | 保持存活直至全部页传完 |
+| 失败语义 | 切换前失败 → 源继续跑，无损失 | **<font color="red">切换后源故障 → VM 宕机，无法回退</font>** |
+
+### 10.7 调整 HyperConverged CR 实例的场景
+
+1️⃣ 设置虚拟化组件的节点放置规则：`spec.infra.nodePlacement` 参数与 `spec.workloads.nodePlacement` 参数
+
+2️⃣ 设置虚拟机的实时迁移：`spec.liveMigrationConfig` 参数
+
 ## 问题讨论
 
 1️⃣ 创建虚拟机实例的方法有哪几种？
@@ -1188,6 +1435,7 @@ $ oc apply -f custom-preference.yaml
   - 🧪 [Red Hat OpenShift Virtualization: Migrate VMs from VMware vSphere to Red Hat OpenShift Virtualization | GitHub](https://github.com/RedHatQuickCourses/ocpvirt-migration)
 - [v1beta1.DataImportCron | KubeVirt user guide](https://kubevirt.io/cdi-api-reference/main/definitions.html#_v1beta1_dataimportcron)
 - [containerDisk Workflow Example | KubeVirt user guide](https://kubevirt.io/user-guide/storage/disks_and_volumes/#containerdisk-workflow-example)
+- 🤓 [Chapter 12. Live migration | Red Hat Docs](https://docs.redhat.com/en/documentation/openshift_container_platform/4.18/html/virtualization/live-migration)
 
 ## 待解决问题
 
@@ -1196,8 +1444,18 @@ $ oc apply -f custom-preference.yaml
   - 跨节点间 Pod 与 Pod 通信流量路径分析？
   - OpenFlow 流表中 Service 如何实现 Endpoint 的负载均衡？
   - internal 类型的 ovn-k8s-mp0 接口如何跨内核空间与用户空间的 OVS br-int 网桥？OVS 中的代码如何实现？
-- CUDN 网络：
-  - 分析 **CUDN 作为 Primary 网络 + 独立 Pod 管理网络** 的路径配置模式？
-  - 分析链路中 OVN 逻辑网络和 OVS br-int 集成网桥中 openflow 流规则的解读？
 - ovn-k8s-mpX 网口的功能？
 - OVS 中的 system/internal/patch 类型功能与内核的关系？
+- QEMU 与 KVM 如何分工协作完成虚拟机的实时迁移（脏页追踪、瞬间切换）？bitmap 数据结构的实现？
+
+```bash
+oc get pods -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,IP:.status.podIP,NODE:.spec.nodeName
+
+oc get pods -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,IMAGE:.spec.containers[*].image
+
+oc get pods --no-headers -o custom-columns=NAME:.metadata.name,STATUS:.status.phase
+
+oc get pvc -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,CAPACITY:.status.capacity.storage,STORAGECLASS:.spec.storageClassName
+
+oc get vm -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STATUS:.status.printableStatus
+```

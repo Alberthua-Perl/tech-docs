@@ -1,0 +1,213 @@
+Agentic RAG 应用改造记录
+
+● 两个容器的功能                                                                                                                                  
+                                                                                                                                                   
+   rag-api（main.py serve，端口 8010）— 后端推理与任务执行层                                                                                       
+                                                                                                                                                   
+   由 FastAPI 实现（src/api/），承载完整的 RAG 管线：接收请求后走 问题分类 → 混合检索 → rerank → 生成的链路。对外暴露 /v1/query、                  
+   /v1/query/stream（SSE）、/v1/index、/v1/health，所有受保护接口要求 X-API-Key。它是唯一真正"干活"的容器：                                        
+                                                                                                                                                   
+   • 通过 gRPC 19530 远程连接 Node A 的 Milvus（MILVUS_HOST 指向 10.0.0.10）                                                                       
+   • 后台执行索引任务，包括 Docling 的版面/表格/OCR 模型推理（CPU 密集）                                                                           
+   • 查询日志、RAGAS 评估落盘到 logs/                                                                                                              
+                                                                                                                                                   
+   rag-web（main.py web，端口 8501）— 前端人机交互层                                                                                               
+                                                                                                                                                   
+   由 Streamlit 实现（src/web/app.py），是给人用的聊天/管理界面。它自身不跑 RAG 管线，而是通过 compose 内网把请求转发给                            
+   rag-api（RAG_API_URL=http://rag-api:8010，见 3.9 的 x-common-env）。部署文档里也能看出这个分工：hf-cache 模型缓存卷 rag-api 是读写挂载，rag-web 
+   只读——因为索引和 PDF 解析实际发生在 rag-api 里。                                                                                                
+                                                                                                                                                   
+   两个容器用的是同一个镜像（agentic-rag:latest），只是 command 不同：一个跑 serve，一个跑 web（Dockerfile 的默认 CMD 就是 serve，见 3-项目调试与部
+   署.md:650）。                                                                                                                                   
+                                                                                                                                                   
+   为什么要分开部署                                                                                                                                
+                                                                                                                                                   
+   1. 服务对象和暴露面不同。rag-api 面向程序调用（API-Key 鉴权），rag-web 面向浏览器用户。分开后可以在 Nginx 上做不同的路由和安全策略：Web 走 443  
+      落地 TLS（Streamlit 还需要 WebSocket 升级头），API 只挂 /api/ 前缀甚至不公开暴露（3.14 节）。                                                
+   2. 资源画像和扩缩容独立。rag-api 承担嵌入、rerank、LLM 调用和 Docling OCR 索引，是 CPU/内存大头；rag-web 只是无状态的 UI 转发层。Web 重启或扩容 
+      不影响正在进行的查询和后台索引任务；反过来 API 升级时 UI 层可以有自己的发布节奏。                                                            
+   3. 故障隔离。Streamlit 崩溃、热重载或会话异常不会拖垮 API 进程，反之亦然——容器化正是用进程边界兑现这一点。                                      
+   4. 启动依赖可编排。compose 里 rag-web depends_on rag-api: service_healthy（3-项目调试与部署.md:729），保证 UI 只在后端就绪后才接收流量，避免页面
+      能打开却一直转圈。                                                                                                                           
+   5. 契合整体的分层部署哲学。文档第 3 章的设计就是"向量库与业务应用解耦，应用节点无状态"（3-项目调试与部署.md:401）；api/web 再拆一层，只是同一思 
+      路在应用节点内部的延续——3.16 节甚至说明要加第二台应用节点做负载均衡时，直接复用这份 compose 即可。
+      
+
+ ● 不需要单独安装 SQLite。 项目用的是 Python 标准库自带的 sqlite3 模块（src/database/query_logger.py:12、src/database/index_logger.py:13），CPython
+   发行版都内置了 SQLite 引擎，pip install 依赖时也不会有独立的 SQLite 安装步骤——容器镜像 python:3.12-slim 同样自带。唯一的前提是有可写权限让代码创
+   建数据库文件（目录不存在时代码会自动建，见 query_logger.py:51）。                                                                               
+                                                                                                                                                   
+   当前数据库位置：全部集中在项目的 logs/ 目录下，路径是相对项目根目录写的：                                                                       
+                                                                                                                                                   
+   ┌─────────────────────────────────────┬─────────────────────────────────────────────────┬─────────────────────────────────────┐                 
+   │ 文件                                │ 写入方                                          │ 内容                                │                 
+   ├─────────────────────────────────────┼─────────────────────────────────────────────────┼─────────────────────────────────────┤                 
+   │ logs/queries.db                     │ src/database/query_logger.py:46（DEFAULT_PATH） │ 每次查询的输入/输出/耗时/RAGAS 分数 │                 
+   ├─────────────────────────────────────┼─────────────────────────────────────────────────┼─────────────────────────────────────┤                 
+   │ logs/index_log.db                   │ src/database/index_logger.py:22（DEFAULT_PATH） │ 索引任务事件流（进度、失败原因）    │                 
+   ├─────────────────────────────────────┼─────────────────────────────────────────────────┼─────────────────────────────────────┤                 
+   │ logs/debug_queries.db               │ scripts/debug_query.py                          │ 调试脚本落盘的中间产物记录          │                 
+   ├─────────────────────────────────────┼─────────────────────────────────────────────────┼─────────────────────────────────────┤                 
+   │ logs/queries.db.bak-20260706-100954 │ 手工/脚本备份                                   │ 历史备份，不参与运行                │                 
+   └─────────────────────────────────────┴─────────────────────────────────────────────────┴─────────────────────────────────────┘                 
+                                                                                                                                                   
+   注意 milvus_llamaindex.db/ 虽然名字带 .db，但那是 Milvus Lite 的本地向量库存储目录（旧本地调试模式残留），不是 SQLite 文件，正式部署连远程      
+   Milvus 后它不会被用到。                                                                                                                         
+                                                                                                                                                   
+   另一点：这些 SQLite 只承担日志记录，查询主链路（检索、生成）完全走 Milvus + 线上模型 API，所以即使 logs/ 不可写，最坏后果也只是日志记不进去（或 
+   启动报错），不影响 RAG 功能本身。
+   
+   
+ ● 已完成改造，43 个测试全部通过，并用真实 PDF 端到端验证了「先判断、再识别」流程。                                                                
+                                                                                                                                                   
+   改动内容                                                                                                                                        
+                                                                                                                                                   
+   1. 新增 src/ingestion/pdf_classifier.py — 预分类模块                                                                                            
+                                                                                                                                                   
+   用 PyMuPDF 逐页扫描每份 PDF（轻量、不加载模型），统计文本字符数和图像面积占比，判定三种类型：                                                   
+                                                                                                                                                   
+   • text：全部页面都有足够文本、无有效图像 → 不需要 OCR（对应需求 1）                                                                             
+   • scanned：无文本层页占比 ≥ 60%（纯图像/扫描件）→ 必须 OCR（对应需求 2）                                                                        
+   • mixed：部分页面含图（截图页、图表页）→ 需要 OCR（对应需求 2）                                                                                 
+                                                                                                                                                   
+   图像页判定有 5% 面积阈值，页眉小图标不会误触发；真空白页不计入「待识别页」。                                                                    
+                                                                                                                                                   
+   2. 改造 src/ingestion/unified_loader.py 的 PDFLoader — 先判断、再识别                                                                           
+                                                                                                                                                   
+   • load() 新流程：预分类 → 决策 OCR → Docling 解析 → 建索引，每份 PDF 单独打日志（类型、页数、是否启用 OCR）                                     
+   • 启用 OCR 时配置 OcrAutoOptions(kind="auto")——只对缺文本层的页跑 OCR，文本页的中英文保留原生文字，混合文档两边兼顾                             
+   • converter 按 OCR 开关惰性构造并缓存（True/False 两个），OCR 后端只在初始化时探测一次                                                          
+   • 表格识别（需求 3）：Docling 主路径 do_table_structure=True 保持不变；PyMuPDF 兜底路径新增 find_tables() 表格提取，产出与主路径同构的「摘要 +  
+     markdown 原表」table-Document                                                                                                                 
+   • 判定了需 OCR 但后端没装：打印告警，文本照常提取；分类失败（加密/损坏）：退回原来的后端探测行为                                                
+                                                                                                                                                   
+   3. 修复一个实际存在的 bug：src/ingestion/index_manager.py                                                                                       
+                                                                                                                                                   
+   原来构造 LoaderConfig 时根本没传 config.ingestion.pdf.*——settings.yaml 里的 ocr_enabled、max_file_size_mb 一直是摆设，全靠默认值硬撑。现已全部接
+   上。                                                                                                                                            
+                                                                                                                                                   
+   4. 配套更新                                                                                                                                     
+                                                                                                                                                   
+   • scripts/detect_pdf_ocr.py：删掉重复的判断逻辑，改为复用分类器（索引链路与脚本判定结果永远一致），输出加 need_ocr 列                           
+   • config/settings.yaml：ingestion.pdf 节新增三个可调阈值（ocr_text_min_chars / ocr_min_image_area_ratio / ocr_scanned_page_ratio）并补充注释    
+   • 3-项目调试与部署.md：同步三处描述旧行为的文字                                                                                                 
+   • 新增 tests/test_pdf_classifier.py：15 个测试覆盖三种 PDF 类型的判定、OCR 决策矩阵（文本跳过/混合启用/无后端降级/配置关闭/分类失败回退）、     
+     converter 缓存、兜底表格提取                                                                                                                  
+                                                                                                                                                   
+   验证结果                                                                                                                                        
+                                                                                                                                                   
+   • pytest tests/：43 passed                                                                                                                      
+   • 真实 329 页文本 PDF：判定 text，日志输出「全部为文本页（5 页样例验证通过）跳过 OCR」，Docling 正常产出文档                                    
+   • 程序生成的混合 PDF（文本页 + 整页图像 + 小图标页 + 空白页）：正确判为 mixed 且小图标、空白页均未误触发                                        
+                                                                                                                                                   
+   一点说明：页文本与表格单元格文字在 PyMuPDF 兜底路径会少量重复（已在 docstring 注明），这是 fallback 保完整优先于去重的取舍；主路径（Docling）不 
+   受影响。
+   
+   
+ ● 实测数据：329 页 PDF 的预分类只花 0.36 秒（约 1 毫秒/页）。classify_pdf 走的是 PyMuPDF 的 C 层文本/图像扫描，不加载任何模型，相对整体索引耗时完 
+   全可以忽略。所以"先判断"这一步不会成为慢的来源。                                                                                                
+                                                                                                                                                   
+   页数多索引慢的真正原因（改动前后一样）                                                                                                          
+                                                                                                                                                   
+   索引耗时不随页数变慢的部分不在判断，而在三个固有环节：                                                                                          
+                                                                                                                                                   
+   ┌──────────────────┬─────────────────────┬────────────────────────────────────────────┐                                                         
+   │ 环节             │ 成本                │ 说明                                       │                                                         
+   ├──────────────────┼─────────────────────┼────────────────────────────────────────────┤                                                         
+   │ Docling 版面分析 │ ~0.5–2 秒/页（CPU） │ 大头，每个页面都要过 Transformers 版面模型 │                                                         
+   ├──────────────────┼─────────────────────┼────────────────────────────────────────────┤                                                         
+   │ 表格结构模型     │ 仅含表格的页        │ 按页触发                                   │                                                         
+   ├──────────────────┼─────────────────────┼────────────────────────────────────────────┤                                                         
+   │ 嵌入 API 调用    │ 按 chunk 数线性     │ 网络往返，--batch-size 控制并发            │                                                         
+   └──────────────────┴─────────────────────┴────────────────────────────────────────────┘                                                         
+                                                                                                                                                   
+   这次改造对速度的影响方向是变快的：纯文本 PDF 彻底跳过 OCR（以前只要装了后端就会初始化 OCR 通道），混合文档也只对有需要的页跑 OCR。              
+                                                                                                                                                   
+   页数多的实用应对                                                                                                                                
+                                                                                                                                                   
+   1. 索引本来就是后台异步任务——通过 API 提交后后台线程执行，查询服务不受影响，进度可查 logs/index_log.db 或 /v1/index/tasks/{job_id}，慢不等于不可
+      用。                                                                                                                                         
+   2. 大批量嵌入时调低 --batch-size（默认 5），避免触发线上 API 限流（429 反而更慢）。                                                             
+   3. 确认瓶颈再开刀：先用 python scripts/detect_pdf_ocr.py <目录> 看哪些文件会走 OCR——如果一批大文件全是 text，OCR 就不是问题，慢在 Docling 版面分
+      析。                                                                                                                                         
+   4. 纯文本大文档可换快速路径：use_docling: false 走 PyMuPDF，速度快一个数量级，代价是丢失章节结构和表格双表示（适用于只需要关键词召回的场景）。  
+   5. 扫描件多且追求速度：ocr_enabled: false 放弃图像页文字，换取纯文本部分的索引速度。                                                            
+   6. 单个超大 PDF（几百页）确实需要时可以拆成几个文件分批索引，失败重试的粒度也更细。                                                             
+                                                                                                                                                   
+   一句话：判断步骤每页 1 毫秒；索引慢的账在版面分析和嵌入 API 上，而那部分这次改动只减不增。   
+
+
+ ● 三项需求都已实现，48 个测试全部通过。                                                                                                           
+                                                                                                                                                   
+   改动内容                                                                                                                                        
+                                                                                                                                                   
+   1. src/ingestion/index_manager.py — index_directory 重写为逐文件流程                                                                            
+                                                                                                                                                   
+   原来是"整目录加载 → 一次性索引"，失败后静默跳过；现在改为每个文件单独加载 → 建索引 → 归档，返回结构包含：                                       
+                                                                                                                                                   
+   • files[]：每个文件的 status（success/failed）、documents/nodes/inserted、单文件 seconds；失败文件带 error 原因                                 
+   • started_at / finished_at（格式化时间戳）/ elapsed_seconds（总耗时）                                                                           
+   • success_count / failed_count / total_files；旧字段 documents/nodes/inserted/max_files 保留兼容                                                
+                                                                                                                                                   
+   单文件失败只记录、不中断整批；只有全部失败时调用方才看得到 failed_count 等于 total。                                                            
+                                                                                                                                                   
+   2. main.py — index 命令输出带时间戳                                                                                                             
+                                                                                                                                                   
+   每行输出加 [HH:MM:SS] 前缀，格式示例：                                                                                                          
+                                                                                                                                                   
+   ```                                                                                                                                             
+     [14:20:01] 索引完成 collection=documents 目录=./技术文档 (2/3 成功)                                                                           
+     [14:20:01] [成功] a.pdf (docs=12, nodes=345, 耗时 8.3s，已归档 → archives/技术文档/a.pdf)                                                     
+     [14:20:02] [失败] b.pdf 耗时 1.2s | 原因: RuntimeError: 模拟加载失败                                                                          
+     [14:20:02] 开始 2026-11-22 14:19:47 → 结束 2026-11-22 14:20:02，总耗时 15.2s | 成功 2，失败 1                                                 
+   ```                                                                                                                                             
+                                                                                                                                                   
+   三个目录并行模式（不带 --collection）按 collection 顺序分别打印汇总，最后给累计耗时。                                                           
+                                                                                                                                                   
+   3. 归档逻辑下沉为公共函数 archive_indexed_file()                                                                                                
+                                                                                                                                                   
+   • index_manager 新增模块级函数：移动到 archives/<collection 中文名>/ 下，保留源目录相对结构（技术文档/sub/a.pdf → archives/技术文档             
+     /sub/a.pdf）；archives/ 及子目录不存在时 mkdir(parents=True) 自动创建；同名文件自动加 -1/-2 序号防覆盖；移动失败只告警不抛异常                
+   • task_manager.py（API/Web 后台索引路径）原有的 _archive_file 改为调用同一函数，删掉重复代码——两条索引路径的归档行为现在完全一致                
+                                                                                                                                                   
+   4. 其他                                                                                                                                         
+                                                                                                                                                   
+   • 新增 tests/test_index_directory.py：5 个测试覆盖逐文件状态/时间戳/归档结构保留/失败文件不归档/max_files 截断/同名序号                         
+   • 3-项目调试与部署.md 2.6 节同步更新                                                                                                            
+                                                                                                                                                   
+   两点提醒                                                                                                                                        
+                                                                                                                                                   
+   1. 行为变化：CLI 的 main.py index 以前不会移动源文件（只有 API/Web 路径会归档），文档却写着会——现在两条路径统一，索引成功后 技术文档/ 里的文件会
+      消失（进了 archives/），失败文件留在原位。                                                                                                   
+   2. index_directory 的 file_batch_size 参数已删除（逐文件循环后不再需要，原调用方都没传它）；loader 的 load_directory() 保留未动。
+
+
+ ● 已改回整目录批量加载模式，49 个测试全部通过。                                                                                                   
+                                                                                                                                                   
+   最终结构                                                                                                                                        
+                                                                                                                                                   
+   加载阶段（恢复原行为）：index_directory 重新调用 UnifiedDocumentLoader.load_directory(dir_path, batch_size=file_batch_size, max_files=...)，整目
+   录按 file_batch_size（默认 5）分批加载；--batch-size 保留，仍是插入 Milvus 的批次。                                                             
+                                                                                                                                                   
+   逐文件状态如何保留：给 load_directory 新增可选参数 file_reports——批量加载循环里每处理完一个文件就往这个列表写一条 {file, path, status,          
+   documents|error}。这是收集器模式，加载流程本身一行没动，批量行为完全和以前一致，但调用方拿到了逐文件可见性。索引完成后统一遍历 file_reports，对 
+   成功文件调 archive_indexed_file() 归档（自动建目录、保留相对结构、同名加序号），失败文件留在源目录。                                            
+                                                                                                                                                   
+   返回结构：                                                                                                                                      
+                                                                                                                                                   
+   • files[]：每个文件的 [成功]/[失败] 状态、文档数、归档路径（失败文件带 error）                                                                  
+   • started_at / finished_at / elapsed_seconds（总耗时）+ load_seconds（加载段）/ index_seconds（索引段）——批量加载下无法给出单文件耗时，所以耗时 
+     分段到"加载 + 索引"                                                                                                                           
+   • 旧字段 documents / nodes / inserted / max_files 保留                                                                                          
+                                                                                                                                                   
+   CLI 输出示例：                                                                                                                                  
+                                                                                                                                                   
+   ```                                                                                                                                             
+     [14:20:01] 索引完成 collection=documents 目录=./技术文档 (2/3 成功)                                                                           
+     [14:20:01] [成功] a.pdf (docs=12，已归档 → archives/技术文档/a.pdf)                                                                           
+     [14:20:01] [失败] b.pdf | 原因: RuntimeError: ...                                                                                             
+     [14:20:02] 开始 2026-11-23 09:12:00 → 结束 2026-11-23 09:12:02，总耗时 2.1s（加载 1.6s + 索引 0.5s） | 成功 2，失败 1                         
+   ```                                                                                                                                             
+                                                                                                                                                   
+   测试：tests/test_index_directory.py 更新为整目录模式，并新增 test_loader_receives_file_batch_size 断言 file_batch_size/max_files 原样传给       
+   loader（防止再被改成逐文件加载）。API/Web 后台索引路径（task_manager）不受影响。

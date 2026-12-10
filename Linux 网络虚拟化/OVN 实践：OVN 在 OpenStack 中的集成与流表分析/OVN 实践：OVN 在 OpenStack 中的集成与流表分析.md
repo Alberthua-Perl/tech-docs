@@ -628,7 +628,7 @@ $ ovs-dpctl show
   ```
 
   ```bash
-  $ ovn-sbctl --db=tcp:172.24.1.52:6642 Port_Binding
+  $ ovn-sbctl --db=tcp:172.24.1.52:6642 list Port_Binding
   # 查看每个 OVN 逻辑交换机与 OVN 逻辑路由器的逻辑端口信息
   ```
 
