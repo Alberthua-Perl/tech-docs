@@ -249,7 +249,14 @@
     IP:"status.podIP",\
     HostIP:"status.hostIP",\
     Ports:"spec.containers[].ports[].containerPort"
-  # -o custom-columns 选项指定输出格式
+  # -o custom-columns 选项示例1
+
+  $ oc get pods -A \
+    -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,IMAGE:.spec.containers[*].image
+  # -o custom-columns 选项示例2
+
+  $ oc get pods --no-headers -o custom-columns=NAME:.metadata.name,STATUS:.status.phase
+  # -o custom-columns 选项示例3
 
   $ oc get pods \
     -o jsonpath='{range .items[]}{"Pod Name: "}{.metadata.name}

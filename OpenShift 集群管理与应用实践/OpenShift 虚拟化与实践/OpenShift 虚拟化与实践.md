@@ -26,13 +26,14 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
     - [5.4 导入虚拟机](#54-导入虚拟机)
     - [5.5 管理虚拟机快照（snapshot）](#55-管理虚拟机快照snapshot)
     - [5.6 管理虚拟机克隆](#56-管理虚拟机克隆)
-    - [运行临时测试 Pod](#运行临时测试-pod)
+    - [5.7 运行临时测试 Pod](#57-运行临时测试-pod)
   - [6. OpenShift 虚拟化的存储](#6-openshift-虚拟化的存储)
     - [6.1 虚拟机磁盘的存在方式](#61-虚拟机磁盘的存在方式)
     - [6.2 OpenShift 集群中默认的 StorageClass 与 BucketClass](#62-openshift-集群中默认的-storageclass-与-bucketclass)
     - [6.3 OpenShift 集群中存在的多种 provisioner](#63-openshift-集群中存在的多种-provisioner)
     - [6.4 各类 provisioner 如何识别 openshift-storage 开头的标识符？](#64-各类-provisioner-如何识别-openshift-storage-开头的标识符)
     - [6.5 更改虚拟机磁盘的存储类（StorageClass）](#65-更改虚拟机磁盘的存储类storageclass)
+    - [🧪 6.6 示例：HostPath Provisioner 支持的 hostpath 存储类型](#-66-示例hostpath-provisioner-支持的-hostpath-存储类型)
   - [7. MTV 实现虚拟机迁移至 OpenShift 虚拟化](#7-mtv-实现虚拟机迁移至-openshift-虚拟化)
   - [8. OADP 备份 KubeVirt 虚拟机](#8-oadp-备份-kubevirt-虚拟机)
     - [8.1 OADP 备份机制矩阵](#81-oadp-备份机制矩阵)
@@ -43,6 +44,7 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
     - [9.1 虚拟机实例的引导卷来源](#91-虚拟机实例的引导卷来源)
     - [9.2 创建虚拟机：使用虚拟机实例模板（template）](#92-创建虚拟机使用虚拟机实例模板template)
     - [9.3 设置虚拟机实例类型资源 \& 偏好设置资源](#93-设置虚拟机实例类型资源--偏好设置资源)
+    - [9.4 总结：DataSource 对象的来源的类型](#94-总结datasource-对象的来源的类型)
   - [10. OpenShift 虚拟化中的实时迁移](#10-openshift-虚拟化中的实时迁移)
     - [10.1 实时迁移的前提条件](#101-实时迁移的前提条件)
     - [10.2 实时迁移的预留内存计算](#102-实时迁移的预留内存计算)
@@ -50,7 +52,8 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
     - [10.4 实时迁移的原理](#104-实时迁移的原理)
     - [10.5 pre-copy 迁移策略的时序调用](#105-pre-copy-迁移策略的时序调用)
     - [10.6 post-copy 迁移策略的时序调用](#106-post-copy-迁移策略的时序调用)
-    - [10.7 调整 HyperConverged CR 实例的场景](#107-调整-hyperconverged-cr-实例的场景)
+    - [🚚 10.7 设置实施迁移的方式](#-107-设置实施迁移的方式)
+    - [10.8 总结：实时迁移虚拟机的方式](#108-总结实时迁移虚拟机的方式)
   - [问题讨论](#问题讨论)
   - [参考文档](#参考文档)
   - [待解决问题](#待解决问题)
@@ -69,6 +72,14 @@ OpenShift 虚拟化基于 CNCF 项目 [KubeVirt](https://kubevirt.io/) 构建，
 openshift-network-operator (管理者)：这是 **Cluster Network Operator (CNO)** 所在的命名空间。CNO 是 OpenShift 的核心控制组件，负责在集群安装和运行期间，部署和管理底层的 CNI 网络插件（如 OVN-Kubernetes）及其相关组件。
 
 openshift-ovn-kubernetes (运行组件)：这是 OVN-Kubernetes 网络插件本身运行的地方。CNO 将 OVN-Kubernetes 所需的 ovnkube-master、ovnkube-node 等核心 Pod 部署在这个命名空间中，由它们实际负责 Pod 网络的创建、路由和策略执行。
+
+```bash
+$ oc get subscription -n <namespace>
+# 查看已安装的 Operator 订阅列表
+
+$ oc get csv -n <namespace>
+# 查看 Operator 的 CSV 状态（PHASE 为 Succeeded 表示正常）
+```
 
 ## 2. OpenShift 虚拟化 Operator 组件
 
@@ -192,6 +203,9 @@ HyperConverged CR ──hco-operator──► KubeVirt CR ──virt-operator─
 ### 4.1 虚拟机实例类型 & 虚拟机偏好设置
 
 ```bash
+$ oc get vm -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STATUS:.status.printableStatus
+#指定格式输出虚拟机实例信息  
+
 $ oc get vmclusterinstancetypes
 #获取集群中预定义的虚拟机实例类型
 
@@ -538,7 +552,7 @@ documentroot-clone1   Succeeded                         24m
 #注意：停⽌虚拟机后，克隆过程将完成。可以将与 DataVolume 资源同名的新 PVC 附加到虚拟机， 然后访问其内容。 
 ```
 
-### 运行临时测试 Pod
+### 5.7 运行临时测试 Pod
 
 ```bash
 $ oc run testdb -it --rm \
@@ -720,6 +734,119 @@ sequenceDiagram
 需要注意的点：并非所有存储类组合都支持：迁移能否成功取决于源和目标 CSI 驱动的能力。
 
 💥 功能状态：在部分 OpenShift 版本中，原生存储类迁移可能仍标记为技术预览（Technology Preview），生产环境使用前需确认版本支持情况。
+
+### 🧪 6.6 示例：HostPath Provisioner 支持的 hostpath 存储类型
+
+HyperConverged Operator（HCO）原生支持 HostPathProvisioner Operator（HPP），因此，可创建 **HostPathProvisioner CR 实例**，并务必 **手动定义** StorageClass 以及 DataVolume（自动创建对应的 PVC），即可运行虚拟机实例，整体过程如下所示：
+
+1️⃣ 定义 HostPathProvisioner CR 实例：
+
+```yaml
+# file: hostpath-provisioner.yaml
+apiVersion: hostpathprovisioner.kubevirt.io/v1beta1
+kind: HostPathProvisioner
+metadata:
+  name: hostpath-provisioner
+spec:
+  imagePullPolicy: IfNotPresent
+  pathConfig:
+    path: /var/hpvolumes    #每个节点上用于分配卷的目录
+    useNamingPrefix: false
+```
+
+```bash
+$ oc create -f hostpath-provisioner.yaml
+```
+
+2️⃣ 查看集群中支持的 CSI 驱动类型：
+
+```bash
+$ oc get csidrivers
+```
+
+![csidrivers](images/csidrivers.png)
+
+3️⃣ 手动定义 StorageClass 对象：
+
+```yaml
+# file: hostpath-provisioner-sc.yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: hostpath-provisioner
+provisioner: kubevirt.io.hostpath-provisioner    #上述对应的 CSI 驱动
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+```
+
+```yanl
+$ oc create -f hostpath-provisioner-sc.yaml
+```
+
+查看创建的 HostPathProvisioner CR 实例，StorageClass 与 StorageProfile 对象：
+
+![hostpathprovisioner-storageclass-profile](images/hostpathprovisioner-storageclass-profile.png)
+
+4️⃣ 手动定义 DataVolume 对象：
+
+**方式1**：
+
+```yaml
+# file: rhel9-mariadb-dv.yaml
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataVolume
+metadata:
+  name: rhel9-mariadb-dv
+  namespace: vm-test
+spec:
+  source:
+    upload: {}                # ★ 声明数据来源为 "待上传"
+  storage:                    #用 storage 而非 pvc：CDI 按 StorageProfile 补全 volumeMode 等
+    storageClassName: hostpath-provisioner
+    accessModes: ["ReadWriteOnce"]
+    resources:
+      requests:
+        storage: 10Gi         #是控制的 "对应容量"
+```
+
+```bash
+$ oc apply -f rhel9-mariadb-dv.yaml
+#CDI 自动创建同名 PVC
+```
+
+DataVolume 与 PVC 对象创建后，PVC 直到虚拟机镜像上传至 DataVolume 之前将处于 *Pending* 状态：
+
+![datavolume-pvc-status-1](images/datavolume-pvc-status-1.png)
+
+```bash
+$ qemu-img convert -O raw rhel9-mariadb.qcow2 rhel9-mariadb.raw
+$ oc project vm-test    #切换项目：在项目内创建数据卷
+$ virtctl image-upload dv rhel9-mariadb-dv --image-path=./rhel9-mariadb.raw --size=10Gi --insecure
+#QCOW2 格式镜像可转换为 RAW 格式后上传
+```
+
+待虚拟机镜像上传完成后，DataVolume 状态返回 Succeeded，并且 PVC 状态返回 Bound。**PVC 的 CAPACITY 被分配 99Gi，这种行为是 HostPath Provisioner（HPP）legacy 池把卷容量上报为节点池文件系统尺寸的 provisioner 行为。**
+
+![datavolume-pvc-status-2](images/datavolume-pvc-status-2.png)
+
+**方式2**：*推荐方式*
+
+```bash
+$ oc project vm-test    #切换项目：在项目内创建数据卷
+$ virtctl image-upload dv vm-migrate --size 10Gi --storage-class hostpath-provisioner --image-path rhel9-mariadb.qcow2
+```
+
+5️⃣ 查询 DataVolume 与 PVC，并创建虚拟机实例：*来自方式2的 DataVolume*
+
+```bash
+$ virtctl create vm --name vm-migrate-os --volume-pvc src:vm-migrate | oc apply -f -
+```
+
+![virtctl-dv-vm-1](images/virtctl-dv-vm-1.png)
+
+![virtctl-dv-vm-2](images/virtctl-dv-vm-2.png)
+
+> 💥 注意：通过这种方式创建运行的虚拟机实例，PVC 采用 Filesystem 的卷模式，无法进行实时迁移！
 
 ## 7. MTV 实现虚拟机迁移至 OpenShift 虚拟化
 
@@ -1157,6 +1284,11 @@ spec:
 $ oc apply -f custom-preference.yaml
 ```
 
+### 9.4 <font color="orange">总结：DataSource 对象的来源的类型</font>
+
+- 1️⃣ 命令行 oc apply -f 命令指定资源定义文件创建 DataImportCron 资源时一并生成 DataSource 对象。
+- 2️⃣ Web UI 界面中采用 **Virtualization > Bootable volumes > Add volume (with form) > Upload PVC image + Preference + Default Instance Type** 添加可引导卷，将生成 DataSource 对象。
+
 ## 10. OpenShift 虚拟化中的实时迁移
 
 ### 10.1 实时迁移的前提条件
@@ -1192,7 +1324,7 @@ required reserved memory = (maximum number of nodes that can drain in parallel) 
 目标节点 virt-launcher ──┘
 ```
 
-源/目标的 virt-launcher pod 都通过 CSI 把 **同一个 RBD image** 挂到本地（block 模式，accessMode RWX，Ceph 天然支持多客户端并发）；磁盘数据 0 字节迁移—— 拷贝磁盘只在 **block migration**（非共享存储迁移）时才发生，共享存储模式下根本不需要。
+源/目标的 virt-launcher pod 都通过 CSI 把 **同一个 RBD image** 挂到本地（block 模式，accessMode RWX，Ceph 天然支持多客户端并发）；磁盘数据 0 字节迁移 —— 拷贝磁盘只在 **block migration**（非共享存储迁移）时才发生，共享存储模式下根本不需要。
 
 **迁移时的实际内容**：
 
@@ -1390,22 +1522,100 @@ pre-copy 与 post-copy 的时序对照：
 | 源端生命周期 | 切换后即退出 | 保持存活直至全部页传完 |
 | 失败语义 | 切换前失败 → 源继续跑，无损失 | **<font color="red">切换后源故障 → VM 宕机，无法回退</font>** |
 
-### 10.7 调整 HyperConverged CR 实例的场景
+### 🚚 10.7 设置实施迁移的方式
 
-1️⃣ 设置虚拟化组件的节点放置规则：`spec.infra.nodePlacement` 参数与 `spec.workloads.nodePlacement` 参数
+1️⃣ 针对集群级别设置：HyperConverged CR 实例的 `spec.liveMigrationConfig` 参数
 
-2️⃣ 设置虚拟机的实时迁移：`spec.liveMigrationConfig` 参数
+```yaml
+#执行 oc edit hco kubevirt-hyperconverged -n openshift-cnv 进行编辑
+apiVersion: hco.kubevirt.io/v1beta1
+kind: HyperConverged
+metadata:
+  name: kubevirt-hyperconverged
+  namespace: openshift-cnv
+...output omitted...
+spec:
+...output omitted...
+  liveMigrationConfig:    #设置集群级别自定义参数
+    allowAutoConverge: true
+    allowPostCopy: false
+...output omitted...
+```
+
+2️⃣ 针对指定的项目与虚拟机实例：创建 MigrationPolicy CR 实例
+
+```yaml
+# file: prod-database-policy.yaml
+apiVersion: migrations.kubevirt.io/v1alpha1
+kind: MigrationPolicy
+metadata:
+  name: prod-database-policy 
+spec:
+  allowAutoConverge: true    #指定多种实时迁移策略
+  allowPostCopy: true
+  #completionTimeoutPerGiB: 5    #条件1
+  #传输每 GiB 内存数据时的超时时间，默认 150 秒。此处设置 5 秒，目的在于触发 post-copy 迁移策略。
+  #bandwidthPerMigration: 60Mi    #条件2
+  #传输数据时的带宽限制，默认 0 MiB/s，即不限制带宽。此处设置 60MiB/s，目的在于与前一条件一起触发 post-copy 迁移策略。
+  selectors:
+    namespaceSelector:    #项目选择器
+      kubernetes.io/metadata.name: "scheduling-migrate"    #项目默认字段：项目名称
+    virtualMachineInstanceSelector:    #虚拟机实例选择器
+      app: "webapp"
+```
+
+```bash
+$ oc label vmi vm1 app=webapp -n scheduling-migrate
+#现有 vm1 虚拟机实例，设置 VMI 标签
+#注意：必然是 VMI 设置标签，VM 设置标签无法使迁移策略匹配生效！
+```
+
+![migration-policy-label](images/migration-policy-label.png)
+
+```bash
+$ oc create -f prod-database-policy.yaml
+#创建指定的迁移策略实例
+
+$ virtctl migrate vm1 -n scheduling-migrate
+#创建 vm1 虚拟机实例的实时迁移
+$ oc get vmim
+#查看虚拟机实时迁移的状态
+$ oc get vmim <实时迁移对象名称> -n scheduling-migrate -o jsonpath='{.status.migrationState.migrationPolicyName}{"\n"}'
+post-copy-policy
+#查看实时迁移是否匹配前文定义的迁移策略，此处匹配
+$ oc get vmim <实时迁移对象名称> -n scheduling-migrate -o jsonpath='{.status.migrationState.mode}{"\n"}'
+PreCopy
+#查看实时迁移采用的策略
+```
+
+❓ **问题**：通过定义 `allowPostCopy: true`，但是查看迁移模式依然是 PreCopy，那么这两种结果矛盾吗？
+
+先说结论，这种现象不矛盾。此处使用的 allowPostCopy 语义上最容易踩的坑：**它是 "兜底许可"，不是 "模式开关"**。官方文档明确：post-copy 是在 pre-copy 阶段超时未完成时才触发的后备机制，"Post copy mode, when enabled, triggers if the initial pre-copy phase does not complete within the defined timeout"。可参考以下流程：
+
+```plaintext
+迁移开始 ──► 永远先以 pre-copy 启动 ★（无例外）
+                │
+                ├─ 在 completionTimeoutPerGiB 内收敛 → 直接成功，post-copy 永不出现
+                │
+                └─ 超时未收敛 + allowPostCopy: true → 中途切换 post-copy
+```
+
+以上 `allowPostCopy: true` 只是 "允许在收敛失败时切换到 post-copy"，KubeVirt 的迁移总是从 pre-copy 开始；所以迁移刚发起时查询到 pre-copy 是正确行为，不是策略没生效。`allowPostCopy: true` 不等于 "以 post-copy 迁移" —— **<font color="red">迁移永远 pre-copy 起步，post-copy 只是超时后的保命切换</font>**；想看它生效，就 **缩短 completionTimeoutPerGiB** 并给 VM 压出高脏页，等超时点到来（启用上述定义中的条件1与条件2）。
+
+若同时开了 allowAutoConverge，要注意两者关系：auto-converge 是先节流 CPU 尝试收敛，超时后才轮到 post-copy 兜底。
+
+### 10.8 <font color="orange">总结：实时迁移虚拟机的方式</font>
+
+- 1️⃣ 最直观：Web 控制台 `Virtualization` 界面中 `VirtualMachines` 进入对应的虚拟机，在虚拟机的 Action 部分执行 `Compute/Migrate`。
+- 2️⃣ 定义 `VirtualMachineInstanceMigration` 对象，再使用 oc crete -f 命令可 **直接** 启动迁移。
+- 3️⃣ 直接使用 virtctl migrate <虚拟机实例名称> -n <项目名称> 启动迁移，同时自动创建 `VirtualMachineInstanceMigration` 对象。
+- 4️⃣ 最灵活：定义 `MigrationPolicy` 对象，此对象选择匹配 **命名空间** 与 **虚拟机实例**，再使用 virtctl migrate <虚拟机实例名称> -n <项目名称> 启动迁移。
 
 ## 问题讨论
 
 1️⃣ 创建虚拟机实例的方法有哪几种？
 
 2️⃣ 虚拟机实例的引导卷有哪些来源？
-
-3️⃣ **<font color="orange">问题：DataSource 对象的来源有哪几种？</font>**
-
-- [x] 命令行 oc apply -f 命令指定资源定义文件创建 DataImportCron 资源时一并生成 DataSource 对象。
-- [x] Web UI 界面中采用 **Virtualization > Bootable volumes > Add volume (with form) > Upload PVC image + Preference + Default Instance Type** 添加可引导卷，将生成 DataSource 对象。
 
 ## 参考文档
 
@@ -1447,15 +1657,3 @@ pre-copy 与 post-copy 的时序对照：
 - ovn-k8s-mpX 网口的功能？
 - OVS 中的 system/internal/patch 类型功能与内核的关系？
 - QEMU 与 KVM 如何分工协作完成虚拟机的实时迁移（脏页追踪、瞬间切换）？bitmap 数据结构的实现？
-
-```bash
-oc get pods -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,IP:.status.podIP,NODE:.spec.nodeName
-
-oc get pods -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,IMAGE:.spec.containers[*].image
-
-oc get pods --no-headers -o custom-columns=NAME:.metadata.name,STATUS:.status.phase
-
-oc get pvc -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,CAPACITY:.status.capacity.storage,STORAGECLASS:.spec.storageClassName
-
-oc get vm -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STATUS:.status.printableStatus
-```
